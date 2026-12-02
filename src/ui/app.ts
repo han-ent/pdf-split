@@ -9,6 +9,7 @@ import { formatPageParts, parsePageRanges, rangesEvery, type RangeErrorCode } fr
 import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
 import type { FlatBookmark, OutlineNode, PagePart } from '../lib/types';
+import { AUTHOR, REPO_URL, visibleBlogUrl } from '../site';
 
 interface LoadedPdf {
   file: File;
@@ -67,7 +68,7 @@ export function startApp(mount: HTMLElement): void {
 
 function render(): void {
   const view = el('div', 'wrap');
-  view.append(renderHeader(), tab === 'split' ? renderSplit() : renderMerge());
+  view.append(renderHeader(), tab === 'split' ? renderSplit() : renderMerge(), renderFooter());
   root.replaceChildren(view);
   root.toggleAttribute('aria-busy', busy);
 }
@@ -965,6 +966,31 @@ function rangeMessage(code: RangeErrorCode): string {
   if (code === 'order') return ko.errRangeOrder;
   if (code === 'bounds') return ko.errRangeBounds;
   return ko.errRangeFormat;
+}
+
+function renderFooter(): HTMLElement {
+  const footer = el('footer', 'site-footer');
+  footer.append(el('span', 'site-credit', AUTHOR), footerSep(), footerLink(ko.footerRepo, REPO_URL, ko.footerRepoAria));
+  const blog = visibleBlogUrl();
+  if (blog) footer.append(footerSep(), footerLink(ko.footerBlog, blog, ko.footerBlogAria));
+  return footer;
+}
+
+function footerSep(): HTMLElement {
+  const sep = el('span', 'site-sep', '·');
+  sep.setAttribute('aria-hidden', 'true');
+  return sep;
+}
+
+function footerLink(label: string, href: string, ariaLabel: string): HTMLAnchorElement {
+  const link = document.createElement('a');
+  link.className = 'site-link';
+  link.href = href;
+  link.textContent = label;
+  link.target = '_blank';
+  link.rel = 'noreferrer noopener';
+  link.setAttribute('aria-label', ariaLabel);
+  return link;
 }
 
 function button(label: string, className: string, onClick: () => void, disabled = false): HTMLButtonElement {

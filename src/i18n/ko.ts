@@ -76,6 +76,10 @@ export const ko = {
   splitZipSuffix: '_나누기.zip',
   mergedSuffix: '_합본.pdf',
   fallbackTitle: '제목없음',
+  footerRepo: 'GitHub',
+  footerRepoAria: 'han-ent GitHub 저장소',
+  footerBlog: '블로그',
+  footerBlogAria: 'han-ent 공식 블로그',
 } as const;
 
 type Widen<T> = T extends (...args: infer A) => infer R
