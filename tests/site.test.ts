@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { BLOG_URL, REPO_URL, visibleBlogUrl } from '../src/site';
+import page from '../index.html?raw';
+import { ko } from '../src/i18n/ko';
+import { AUTHOR, BLOG_URL, REPO_URL, visibleBlogUrl } from '../src/site';
+
+const trackedText = import.meta.glob(
+  ['../**/*.{ts,html,md,css,svg,yml,yaml,json}', '../**/.gitignore', '../LICENSE'],
+  { query: '?raw', import: 'default', eager: true },
+) as Record<string, string>;
 
 describe('site attribution', () => {
   it('keeps the blog link hidden until a real URL is pasted', () => {
@@ -18,5 +25,27 @@ describe('site attribution', () => {
 
   it('points the footer repository link at this project', () => {
     expect(REPO_URL).toBe('https://github.com/han-ent/pdf-split');
+  });
+
+  it('credits the footer as 원작 han-ent', () => {
+    expect(AUTHOR).toBe('han-ent');
+    expect(ko.footerCredit(AUTHOR)).toBe('원작 han-ent');
+  });
+
+  it('publishes the canonical page and social cards', () => {
+    expect(page).toContain('rel="canonical" href="https://han-ent.github.io/pdf-split/"');
+    expect(page).toContain('property="og:url" content="https://han-ent.github.io/pdf-split/"');
+    expect(page).toContain('property="og:title" content="PDF 나누기"');
+    expect(page).toContain('name="twitter:card" content="summary"');
+    expect(page).toContain('name="twitter:title" content="PDF 나누기"');
+  });
+
+  it('keeps the retired upstream handle out of tracked text files', () => {
+    const needle = ['ys', 'laube'].join('-');
+    expect(Object.keys(trackedText).some((path) => path.endsWith('README.md'))).toBe(true);
+    const hits = Object.entries(trackedText)
+      .filter(([, text]) => text.includes(needle))
+      .map(([path]) => path);
+    expect(hits).toEqual([]);
   });
 });

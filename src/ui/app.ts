@@ -1,5 +1,16 @@
 import { ko } from '../i18n/ko';
-import { flatToTree, levelsIn, outlineForPart, planBookmarkSplits } from '../lib/bookmarks';
+import {
+  buildToc,
+  collectParentIds,
+  defaultExpandedIds,
+  flatToTree,
+  levelsIn,
+  outlineForPart,
+  planBookmarkSplits,
+  visibleTocRows,
+  type TocNode,
+  type TocRow,
+} from '../lib/bookmarks';
 import { outputFileNames, sanitizeFilename } from '../lib/filenames';
 import { errorCodeFrom } from '../lib/errors';
 import { fileStem, formatBytes } from '../lib/format';
@@ -8,7 +19,7 @@ import { readOutline } from '../lib/outlineRead';
 import { formatPageParts, parsePageRanges, rangesEvery, type RangeErrorCode } from '../lib/pageRanges';
 import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
-import type { FlatBookmark, OutlineNode, PagePart } from '../lib/types';
+import type { BookmarkPart, FlatBookmark, OutlineNode, PagePart } from '../lib/types';
 import { AUTHOR, REPO_URL, visibleBlogUrl } from '../site';
 
 interface LoadedPdf {
@@ -20,6 +31,9 @@ interface LoadedPdf {
 interface OutputFile {
   filename: string;
   blob: Blob;
+  start?: number;
+  end?: number;
+  title?: string;
 }
 
 interface MergeItem {
@@ -52,6 +66,20 @@ let splitOutputs: OutputFile[] | null = null;
 let splitError: string | null = null;
 let notice: string | null = null;
 let pendingName: string | null = null;
+let tocRoots: TocNode[] = [];
+let expanded = new Set<number>();
+let treeQuery = '';
+let treeScrollTop = 0;
+let previewScrollTop = 0;
+let savedFiles = new Set<string>();
+let zipSaved = false;
+let celebrate = false;
+let focusResults = false;
+let windowLock = 0;
+
+const TOC_ROW = 72;
+const SIG_ROW = 72;
+const TAB_COUNT = 6;
 
 let mergeItems: MergeItem[] = [];
 let mergeOutputs: OutputFile[] | null = null;
@@ -63,23 +91,37 @@ export function startApp(mount: HTMLElement): void {
   root = mount;
   window.addEventListener('dragover', (event) => event.preventDefault());
   window.addEventListener('drop', (event) => event.preventDefault());
+  root.addEventListener('mouseover', (event) => linkFrom(event.target));
+  root.addEventListener('focusin', (event) => linkFrom(event.target));
+  root.addEventListener('mouseout', (event) => unlinkFrom(event));
+  root.addEventListener('focusout', (event) => unlinkFrom(event));
+  root.addEventListener('click', (event) => followLink(event));
   render();
 }
 
 function render(): void {
+  const focus = captureFocus();
+  const pageY = window.scrollY;
   const view = el('div', 'wrap');
   view.append(renderHeader(), tab === 'split' ? renderSplit() : renderMerge(), renderFooter());
   root.replaceChildren(view);
   root.toggleAttribute('aria-busy', busy);
+  mountWindows();
+  window.scrollTo(0, pageY);
+  restoreFocus(focus);
+  if (focusResults) {
+    focusResults = false;
+    document.getElementById('split-results')?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  }
 }
 
 function renderHeader(): HTMLElement {
   const header = el('header');
-  header.append(
-    el('h1', '', ko.appTitle),
-    el('p', 'tagline', ko.tagline),
-    tabs(),
-  );
+  const kicker = el('p', 'kicker');
+  const mark = el('span', 'kicker-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  kicker.append(mark, document.createTextNode(ko.kicker));
+  header.append(kicker, el('h1', '', ko.appTitle), el('p', 'tagline', ko.tagline), tabs());
   return header;
 }
 
@@ -119,7 +161,7 @@ function renderSplit(): HTMLElement {
   stack.append(statusBlock());
   if (splitError) stack.append(banner(splitError, 'error'));
   if (notice) stack.append(banner(notice, 'notice'));
-  if (splitOutputs && splitOutputs.length > 0) stack.append(resultCard(splitOutputs, splitZipName()));
+  if (splitOutputs && splitOutputs.length > 0) stack.append(resultCard(splitOutputs, splitZipName(), ko.resultKicker));
   return stack;
 }
 
@@ -144,6 +186,13 @@ function clearSplit(): void {
   pageInput = '';
   pageChecked = new Set();
   selected = new Set();
+  tocRoots = [];
+  expanded = new Set();
+  treeQuery = '';
+  treeScrollTop = 0;
+  previewScrollTop = 0;
+  savedFiles = new Set();
+  zipSaved = false;
   releaseDownloads();
   render();
 }
@@ -180,25 +229,30 @@ function bookmarkBody(): HTMLElement {
   const box = el('div');
   const flat = loaded!.flat;
   const levels = levelsIn(flat);
-  const chips = el('div', 'row');
-  chips.style.marginTop = '16px';
+  const chips = el('div', 'level-tabs');
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', ko.modeBookmark);
   for (const item of levels) {
-    const chip = button(ko.level(item), '', () => {
+    const count = planBookmarkSplits(flat, item, loaded!.pageCount).length;
+    const chip = button(ko.level(item), 'level-tab', () => {
       level = item;
-      const plan = planBookmarkSplits(flat, level, loaded!.pageCount);
-      selected = new Set(plan.map((part) => part.ordinal));
+      const next = planBookmarkSplits(flat, level, loaded!.pageCount);
+      selected = new Set(next.map((part) => part.ordinal));
+      expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
+      treeQuery = '';
+      treeScrollTop = 0;
+      previewScrollTop = 0;
       splitOutputs = null;
       render();
     });
     chip.setAttribute('aria-pressed', item === level ? 'true' : 'false');
+    chip.setAttribute('aria-label', ko.levelTabAria(item, count));
+    chip.append(el('span', 'level-count', String(count)));
     chips.append(chip);
   }
-  const plan = planBookmarkSplits(flat, level, loaded!.pageCount);
-  const summary = el('p', 'meta');
-  summary.style.margin = '8px 0 0';
-  summary.textContent = `${ko.levelSummary(level, plan.length)} · ${ko.selectedCount(selectedCount(plan))} · ${ko.levelsPresent(levels.join(', '))}`;
-  const tools = el('div', 'row');
-  tools.style.marginTop = '8px';
+  const view = bookmarkView();
+  const plan = view?.plan ?? [];
+  const tools = el('div', 'row tool-row');
   tools.append(
     button(ko.selectAll, 'btn ghost', () => {
       selected = new Set(plan.map((part) => part.ordinal));
@@ -210,13 +264,61 @@ function bookmarkBody(): HTMLElement {
       splitOutputs = null;
       render();
     }),
+    button(ko.expandAll, 'btn ghost', () => {
+      expanded = new Set(collectParentIds(tocRoots));
+      render();
+    }),
+    button(ko.collapseAll, 'btn ghost', () => {
+      expanded = new Set(defaultExpandedIds(tocRoots, level, Number.POSITIVE_INFINITY));
+      render();
+    }),
   );
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.id = 'toc-search';
+  search.className = 'toc-search';
+  search.placeholder = ko.searchToc;
+  search.setAttribute('aria-label', ko.searchToc);
+  search.autocomplete = 'off';
+  search.value = treeQuery;
+  search.disabled = busy;
+  search.addEventListener('input', () => {
+    treeQuery = search.value;
+    treeScrollTop = 0;
+    render();
+  });
+  const toolbar = el('div', 'toc-toolbar');
+  toolbar.append(search, prefixCheck());
+
+  const stage = el('div', 'split-stage');
+  const treeCol = el('div', 'toc-column');
+  const tree = el('div', 'tree-scroll');
+  tree.id = 'bookmark-tree';
+  tree.setAttribute('role', 'tree');
+  tree.setAttribute('aria-label', ko.tocLabel);
+  const treeHeading = treeQuery.trim()
+    ? `${ko.tocLabel} · ${ko.searchCount(view?.rows.length ?? 0)}`
+    : ko.tocLabel;
+  treeCol.append(el('h2', 'pane-title', treeHeading), tree);
+
+  const sigCol = el('div', 'sig-column');
+  const head = el('div', 'sig-head');
+  const excluded = plan.length - selectedCount(plan);
+  head.append(
+    el('h2', 'pane-title', ko.previewTitle),
+    el('p', 'meta', ko.previewSummary(selectedCount(plan), excluded)),
+  );
+  const slips = el('div', 'sig-scroll');
+  slips.id = 'file-preview';
+  sigCol.append(head, slips);
+  stage.append(treeCol, sigCol);
+
   box.append(
     chips,
-    summary,
     tools,
-    prefixCheck(),
-    bookmarkList(plan),
+    toolbar,
+    stage,
+    el('p', 'hint', ko.previewHint),
     el('p', 'hint', ko.splitHint),
     el('p', 'hint', ko.subNote),
   );
@@ -227,66 +329,27 @@ function selectedCount(plan: { ordinal: number }[]): number {
   return plan.filter((part) => selected.has(part.ordinal)).length;
 }
 
-function bookmarkList(plan: ReturnType<typeof planBookmarkSplits>): HTMLElement {
-  const scroll = el('div', 'tree-scroll');
-  scroll.id = 'bookmark-tree';
-  const ranges = rangeByIndex(loaded!.flat, loaded!.pageCount);
+interface BookmarkView {
+  plan: BookmarkPart[];
+  nameByOrdinal: Map<number, string>;
+  rows: TocRow[];
+}
+
+function bookmarkView(): BookmarkView | null {
+  if (!loaded) return null;
+  const plan = planBookmarkSplits(loaded.flat, level, loaded.pageCount);
+  const ordinalByIndex = new Map(plan.map((part) => [part.flatIndex, part.ordinal]));
   const chosen = plan.filter((part) => selected.has(part.ordinal));
   const names = outputFileNames(
     chosen.map((part) => part.title),
     prefix,
     ko.fallbackTitle,
   );
-  const nameByOrdinal = new Map(chosen.map((part, index) => [part.ordinal, names[index]]));
-  const partByIndex = new Map(plan.map((part) => [part.flatIndex, part]));
-
-  loaded!.flat.forEach((item, flatIndex) => {
-    const target = partByIndex.get(flatIndex);
-    const row = el('div', `bm-row ${levelClass(item.level)}${target ? ' is-target' : ' is-child'}`);
-    if (target && !selected.has(target.ordinal)) row.classList.add('is-off');
-    const text = el('span', 'bm-text');
-    text.append(el('span', 'bm-title', item.title || ko.fallbackTitle));
-    const filename = target ? nameByOrdinal.get(target.ordinal) : undefined;
-    if (filename) text.append(el('span', 'bm-file', filename));
-    if (target) {
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = selected.has(target.ordinal);
-      box.disabled = busy;
-      box.addEventListener('change', () => {
-        const next = new Set(selected);
-        if (box.checked) next.add(target.ordinal);
-        else next.delete(target.ordinal);
-        selected = next;
-        splitOutputs = null;
-        render();
-      });
-      row.append(box);
-    }
-    row.append(text);
-    const range = ranges.get(flatIndex);
-    if (range) row.append(el('span', 'bm-range', ko.rangeLabel(range.start, range.end)));
-    scroll.append(row);
-  });
-  return scroll;
-}
-
-function levelClass(levelValue: number): string {
-  if (levelValue <= 1) return 'lv-1';
-  if (levelValue === 2) return 'lv-2';
-  if (levelValue === 3) return 'lv-3';
-  if (levelValue === 4) return 'lv-4';
-  return 'lv-deep';
-}
-
-function rangeByIndex(flat: FlatBookmark[], total: number): Map<number, { start: number; end: number }> {
-  const map = new Map<number, { start: number; end: number }>();
-  for (const item of levelsIn(flat)) {
-    for (const part of planBookmarkSplits(flat, item, total)) {
-      map.set(part.flatIndex, { start: part.start, end: part.end });
-    }
-  }
-  return map;
+  return {
+    plan,
+    nameByOrdinal: new Map(chosen.map((part, index) => [part.ordinal, names[index]])),
+    rows: visibleTocRows(tocRoots, level, ordinalByIndex, expanded, treeQuery),
+  };
 }
 
 function pageBody(): HTMLElement {
@@ -298,6 +361,7 @@ function pageBody(): HTMLElement {
   input.min = '1';
   input.step = '1';
   input.inputMode = 'numeric';
+  input.id = 'every-n';
   input.value = String(everyN);
   input.setAttribute('aria-label', ko.everyLabel);
   input.addEventListener('input', () => {
@@ -359,7 +423,7 @@ function pagePreview(): HTMLElement {
     });
     const text = el('div', 'name');
     text.append(el('div', 'filename', titles[index]), el('div', 'bm-file', nameByIndex.get(index) ?? ''));
-    item.append(box, text, el('span', 'bm-range', ko.rangeLabel(part.start, part.end)));
+    item.append(box, text, el('span', 'bm-range', ko.pageSpan(part.start, part.end, part.end - part.start + 1)));
     list.append(item);
   });
   return list;
@@ -451,8 +515,15 @@ async function openSplit(files: File[]): Promise<void> {
       return;
     }
     loaded = { file, pageCount, flat };
+    tocRoots = buildToc(flat, pageCount);
     const levels = levelsIn(flat);
     level = levels[0] ?? 1;
+    expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
+    treeQuery = '';
+    treeScrollTop = 0;
+    previewScrollTop = 0;
+    savedFiles = new Set();
+    zipSaved = false;
     const plan = planBookmarkSplits(flat, level, pageCount);
     selected = new Set(plan.map((part) => part.ordinal));
     kind = flat.length > 0 ? 'bookmark' : 'pages';
@@ -494,10 +565,18 @@ async function exportSplit(): Promise<void> {
     });
     const buffer = bytes.buffer as ArrayBuffer;
     const done = await runJob({ op: 'split', buffer, pieces }, [buffer], paintJob);
-    splitOutputs = (done.files ?? []).map((file) => ({
+    const made = done.files ?? [];
+    splitOutputs = made.map((file, index) => ({
       filename: file.filename,
       blob: new Blob([file.buffer], { type: 'application/pdf' }),
+      start: pieces[index]?.start,
+      end: pieces[index]?.end,
+      title: pieces[index]?.title,
     }));
+    savedFiles = new Set();
+    zipSaved = false;
+    celebrate = true;
+    focusResults = true;
   } catch (err) {
     console.error(err);
     splitError = messageFor(err);
@@ -592,7 +671,7 @@ function renderMerge(): HTMLElement {
   );
   stack.append(card, statusBlock());
   if (mergeError) stack.append(banner(mergeError, 'error'));
-  if (mergeOutputs && mergeOutputs.length > 0) stack.append(resultCard(mergeOutputs, null));
+  if (mergeOutputs && mergeOutputs.length > 0) stack.append(resultCard(mergeOutputs, null, ko.mergeKicker));
   return stack;
 }
 
@@ -780,6 +859,8 @@ async function runMerge(): Promise<void> {
         blob: new Blob([done.buffer!], { type: 'application/pdf' }),
       },
     ];
+    celebrate = true;
+    focusResults = true;
   } catch (err) {
     console.error(err);
     mergeError = messageFor(err);
@@ -791,28 +872,66 @@ async function runMerge(): Promise<void> {
   }
 }
 
-function resultCard(files: OutputFile[], zipName: string | null): HTMLElement {
-  const card = el('div', 'card');
-  const title = files.length === 1 && !zipName ? ko.mergeDone : ko.resultSplit(files.length);
-  card.append(el('h2', '', title));
-  const list = el('ul', 'results');
-  for (const file of files) {
-    const item = el('li');
-    item.append(
-      el('div', 'result-name', file.filename),
-      button(ko.saveOne, 'btn secondary', () => downloadBlob(file.blob, file.filename)),
-    );
-    list.append(item);
+function resultCard(files: OutputFile[], zipName: string | null, kicker: string): HTMLElement {
+  const card = el('section', 'card result-sheet');
+  card.id = 'split-results';
+  const settling = celebrate;
+  celebrate = false;
+  if (settling) {
+    if (!prefersReducedMotion()) card.classList.add('is-settling');
+    card.setAttribute('aria-live', 'polite');
   }
-  card.append(list);
+  const title = files.length === 1 && !zipName ? ko.mergeDone : ko.resultSplit(files.length);
+  const head = el('div', 'result-head');
+  head.append(el('p', 'result-kicker', kicker), el('h2', '', title));
+  if (zipName) head.append(el('p', 'meta', ko.resultHint));
+  const list = el('ul', 'results');
+  files.forEach((file, index) => {
+    const item = el('li');
+    item.classList.add('sig');
+    item.style.setProperty('--tab', tabVar(index));
+    const body = el('div', 'result-name');
+    body.append(el('div', 'sig-file', file.filename));
+    if (file.start !== undefined && file.end !== undefined) {
+      body.append(el('div', 'sig-meta', ko.pageSpan(file.start, file.end, file.end - file.start + 1)));
+    }
+    if (file.title) body.append(el('div', 'bm-file', file.title));
+    const saved = savedFiles.has(file.filename);
+    const save = button(saved ? ko.saved : ko.saveOne, saved ? 'btn secondary is-saved' : 'btn secondary', () => {
+      savedFiles = new Set(savedFiles);
+      savedFiles.add(file.filename);
+      downloadBlob(file.blob, file.filename);
+      render();
+    });
+    if (saved) {
+      save.setAttribute('aria-label', ko.saveAgain);
+      save.title = ko.saveAgain;
+    }
+    item.append(el('span', 'sig-index', String(index + 1).padStart(2, '0')), body, save);
+    list.append(item);
+  });
+  card.append(head, list);
   if (zipName && files.length > 1) {
     const bar = el('div', 'action-bar');
-    bar.append(button(ko.saveZipAll, 'btn primary', () => void zipOutputs(files, zipName)));
+    const zip = button(
+      zipSaved ? ko.zipSaved : ko.saveZipAll,
+      zipSaved ? 'btn primary is-saved' : 'btn primary',
+      () => void zipOutputs(files, zipName),
+    );
+    if (zipSaved) zip.title = ko.saveZipAll;
+    bar.append(zip);
     card.append(bar);
   } else if (files.length === 1) {
     const bar = el('div', 'action-bar');
     const label = zipName ? ko.exportOne : ko.downloadMerged;
-    bar.append(button(label, 'btn primary', () => downloadBlob(files[0].blob, files[0].filename)));
+    const file = files[0];
+    const saved = savedFiles.has(file.filename);
+    bar.append(button(saved ? ko.saved : label, saved ? 'btn primary is-saved' : 'btn primary', () => {
+      savedFiles = new Set(savedFiles);
+      savedFiles.add(file.filename);
+      downloadBlob(file.blob, file.filename);
+      render();
+    }));
     card.append(bar);
   }
   return card;
@@ -833,6 +952,7 @@ async function zipOutputs(files: OutputFile[], filename: string): Promise<void> 
     }
     const done = await runJob({ op: 'zip', files: payload }, transfer, paintJob);
     downloadBlob(new Blob([done.buffer!], { type: 'application/zip' }), filename);
+    zipSaved = true;
   } catch (err) {
     console.error(err);
     splitError = messageFor(err);
@@ -934,7 +1054,9 @@ function dropZone(label: string, multiple: boolean, onFiles: (files: File[]) => 
   });
   const zone = el('div', 'drop');
   const pick = button(multiple ? ko.addFiles : ko.chooseFile, 'btn secondary', () => input.click());
-  zone.append(el('p', 'drop-label', label), pick, input);
+  const ribbon = el('span', 'drop-ribbon');
+  ribbon.setAttribute('aria-hidden', 'true');
+  zone.append(ribbon, el('p', 'drop-label', label), pick, input);
   zone.addEventListener('click', (event) => {
     if ((event.target as HTMLElement).closest('button, input')) return;
     if (!busy) input.click();
@@ -970,7 +1092,7 @@ function rangeMessage(code: RangeErrorCode): string {
 
 function renderFooter(): HTMLElement {
   const footer = el('footer', 'site-footer');
-  footer.append(el('span', 'site-credit', AUTHOR), footerSep(), footerLink(ko.footerRepo, REPO_URL, ko.footerRepoAria));
+  footer.append(el('span', 'site-credit', ko.footerCredit(AUTHOR)), footerSep(), footerLink(ko.footerRepo, REPO_URL, ko.footerRepoAria));
   const blog = visibleBlogUrl();
   if (blog) footer.append(footerSep(), footerLink(ko.footerBlog, blog, ko.footerBlogAria));
   return footer;
@@ -991,6 +1113,332 @@ function footerLink(label: string, href: string, ariaLabel: string): HTMLAnchorE
   link.rel = 'noreferrer noopener';
   link.setAttribute('aria-label', ariaLabel);
   return link;
+}
+
+function mountWindows(): void {
+  const tree = document.getElementById('bookmark-tree');
+  if (tree) {
+    bindScroller(
+      tree,
+      () => treeScrollTop,
+      (value) => {
+        treeScrollTop = value;
+      },
+      () => paintTree(tree),
+    );
+  }
+  const preview = document.getElementById('file-preview');
+  if (preview) {
+    bindScroller(
+      preview,
+      () => previewScrollTop,
+      (value) => {
+        previewScrollTop = value;
+      },
+      () => paintPreview(preview),
+    );
+  }
+}
+
+function bindScroller(
+  scroller: HTMLElement,
+  getTop: () => number,
+  setTop: (value: number) => void,
+  paint: () => void,
+): void {
+  scroller.addEventListener(
+    'scroll',
+    () => {
+      if (windowLock > 0) return;
+      setTop(scroller.scrollTop);
+      windowLock += 1;
+      paint();
+      windowLock -= 1;
+    },
+    { passive: true },
+  );
+  windowLock += 1;
+  paint();
+  if (scroller.scrollTop !== getTop()) scroller.scrollTop = getTop();
+  windowLock -= 1;
+}
+
+function paintWindow(
+  scroller: HTMLElement,
+  count: number,
+  rowHeight: number,
+  scrollTop: number,
+  renderRow: (index: number) => HTMLElement,
+  empty: () => HTMLElement,
+): void {
+  if (count === 0) {
+    const canvas = el('div', 'window-canvas');
+    canvas.append(empty());
+    scroller.replaceChildren(canvas);
+    return;
+  }
+  const viewH = scroller.clientHeight || rowHeight * 6;
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 6);
+  const end = Math.min(count, Math.ceil((scrollTop + viewH) / rowHeight) + 6);
+  const canvas = el('div', 'window-canvas');
+  canvas.style.height = `${count * rowHeight}px`;
+  const slice = el('div', 'window-slice');
+  slice.style.transform = `translateY(${start * rowHeight}px)`;
+  for (let index = start; index < end; index += 1) slice.append(renderRow(index));
+  canvas.append(slice);
+  scroller.replaceChildren(canvas);
+}
+
+function paintTree(scroller: HTMLElement): void {
+  const view = bookmarkView();
+  const rows = view?.rows ?? [];
+  const names = view?.nameByOrdinal ?? new Map<number, string>();
+  paintWindow(
+    scroller,
+    rows.length,
+    TOC_ROW,
+    treeScrollTop,
+    (index) => tocRow(rows[index], index, rows.length, names),
+    () => el('p', 'window-empty', treeQuery.trim() ? ko.searchEmpty : ko.noBookmarks),
+  );
+}
+
+function paintPreview(scroller: HTMLElement): void {
+  const view = bookmarkView();
+  const plan = view?.plan ?? [];
+  const names = view?.nameByOrdinal ?? new Map<number, string>();
+  paintWindow(
+    scroller,
+    plan.length,
+    SIG_ROW,
+    previewScrollTop,
+    (index) => sigRow(plan[index], names),
+    () => el('p', 'window-empty', ko.previewEmpty),
+  );
+}
+
+function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, string>): HTMLElement {
+  const title = row.node.title || ko.fallbackTitle;
+  const node = el('div', `toc-row role-${row.role}`);
+  node.style.height = `${TOC_ROW}px`;
+  node.style.setProperty('--depth', String(Math.min(row.depth, 7)));
+  node.setAttribute('role', 'treeitem');
+  node.setAttribute('aria-level', String(row.depth + 1));
+  node.setAttribute('aria-posinset', String(index + 1));
+  node.setAttribute('aria-setsize', String(setSize));
+  if (row.node.children.length > 0) node.setAttribute('aria-expanded', row.expanded ? 'true' : 'false');
+  if (row.ownerOrdinal !== null) {
+    node.dataset.ordinal = String(row.ownerOrdinal);
+    node.style.setProperty('--tab', tabVar(row.ownerOrdinal));
+  }
+  if (row.role === 'file' && row.ordinal !== null && !selected.has(row.ordinal)) node.classList.add('is-off');
+
+  if (row.node.children.length > 0) {
+    const twist = document.createElement('button');
+    twist.type = 'button';
+    twist.className = 'twisty';
+    twist.setAttribute('aria-expanded', row.expanded ? 'true' : 'false');
+    twist.setAttribute('aria-label', row.expanded ? ko.collapseSection(title) : ko.expandSection(title));
+    twist.append(chevron());
+    twist.addEventListener('click', () => toggleExpanded(row.node.flatIndex));
+    node.append(twist);
+  } else {
+    node.append(el('span', 'twisty twisty-spacer'));
+  }
+
+  if (row.role === 'file' && row.ordinal !== null) {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'toc-check';
+    box.checked = selected.has(row.ordinal);
+    box.disabled = busy;
+    box.setAttribute('aria-label', ko.includeSection(title));
+    const ordinal = row.ordinal;
+    box.addEventListener('change', () => toggleSelected(ordinal, box.checked));
+    node.append(box);
+  }
+
+  const main = el('div', 'toc-main');
+  const line = el('div', 'toc-line');
+  const label = el('span', 'toc-title', title);
+  label.title = title;
+  const pages = row.node.end - row.node.start + 1;
+  line.append(label, el('span', 'toc-dots'), el('span', 'toc-range', ko.pageSpan(row.node.start, row.node.end, pages)));
+  const sub = el('div', 'toc-sub', tocSubtext(row, names));
+  sub.title = sub.textContent ?? '';
+  main.append(line, sub);
+  node.append(main);
+  return node;
+}
+
+function tocSubtext(row: TocRow, names: Map<number, string>): string {
+  if (row.role === 'file' && row.ordinal !== null) {
+    if (!selected.has(row.ordinal)) return ko.excluded;
+    return names.get(row.ordinal) ?? '';
+  }
+  if (!row.expanded && row.node.children.length > 0) return ko.childCount(row.node.children.length);
+  if (row.role === 'inside' || row.role === 'orphan') return ko.insideFile;
+  if (row.node.children.length > 0) return ko.childCount(row.node.children.length);
+  return '';
+}
+
+function sigRow(part: BookmarkPart, names: Map<number, string>): HTMLElement {
+  const on = selected.has(part.ordinal);
+  const title = part.title || ko.fallbackTitle;
+  const row = el('article', `sig${on ? '' : ' is-off'}`);
+  row.dataset.ordinal = String(part.ordinal);
+  row.style.height = `${SIG_ROW}px`;
+  row.style.setProperty('--tab', tabVar(part.ordinal));
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'toc-check';
+  box.checked = on;
+  box.disabled = busy;
+  box.setAttribute('aria-label', ko.includeSection(title));
+  box.addEventListener('change', () => toggleSelected(part.ordinal, box.checked));
+  const body = el('div', 'sig-body');
+  const file = el('div', 'sig-file', on ? (names.get(part.ordinal) ?? '') : ko.excluded);
+  file.title = file.textContent ?? '';
+  const line = el('div', 'sig-line');
+  const name = el('span', 'sig-title', title);
+  name.title = title;
+  line.append(name, el('span', 'sig-meta', ko.pageSpan(part.start, part.end, part.end - part.start + 1)));
+  body.append(file, line);
+  row.append(box, el('span', 'sig-index', String(part.ordinal + 1).padStart(2, '0')), body);
+  return row;
+}
+
+function toggleSelected(ordinal: number, on: boolean): void {
+  const next = new Set(selected);
+  if (on) next.add(ordinal);
+  else next.delete(ordinal);
+  selected = next;
+  splitOutputs = null;
+  render();
+}
+
+function toggleExpanded(flatIndex: number): void {
+  const next = new Set(expanded);
+  if (next.has(flatIndex)) next.delete(flatIndex);
+  else next.add(flatIndex);
+  expanded = next;
+  render();
+}
+
+function tabVar(ordinal: number): string {
+  return `var(--tab-${((ordinal % TAB_COUNT) + TAB_COUNT) % TAB_COUNT})`;
+}
+
+function chevron(): SVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 12 12');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M4 2.2 8.2 6 4 9.8');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.append(path);
+  return svg;
+}
+
+function ancestorIds(nodes: readonly TocNode[], flatIndex: number, trail: number[] = []): number[] | null {
+  for (const node of nodes) {
+    if (node.flatIndex === flatIndex) return trail;
+    const found = ancestorIds(node.children, flatIndex, [...trail, node.flatIndex]);
+    if (found) return found;
+  }
+  return null;
+}
+
+function revealOrdinal(ordinal: number): void {
+  const view = bookmarkView();
+  if (!view) return;
+  let rows = view.rows;
+  let index = rows.findIndex((row) => row.role === 'file' && row.ordinal === ordinal);
+  if (index < 0) {
+    const part = view.plan.find((item) => item.ordinal === ordinal);
+    if (!part) return;
+    expanded = new Set([...expanded, ...(ancestorIds(tocRoots, part.flatIndex) ?? [])]);
+    rows = bookmarkView()?.rows ?? [];
+    index = rows.findIndex((row) => row.role === 'file' && row.ordinal === ordinal);
+    if (index < 0) return;
+    treeScrollTop = Math.max(0, index * TOC_ROW - TOC_ROW);
+    render();
+    return;
+  }
+  treeScrollTop = Math.max(0, index * TOC_ROW - TOC_ROW);
+  const tree = document.getElementById('bookmark-tree');
+  if (tree) tree.scrollTop = treeScrollTop;
+}
+
+function revealSlip(ordinal: number): void {
+  const view = bookmarkView();
+  if (!view) return;
+  const index = view.plan.findIndex((part) => part.ordinal === ordinal);
+  if (index < 0) return;
+  previewScrollTop = index * SIG_ROW;
+  const scroller = document.getElementById('file-preview');
+  if (scroller) scroller.scrollTop = previewScrollTop;
+}
+
+function ordinalOf(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null;
+  return target.closest<HTMLElement>('[data-ordinal]')?.dataset.ordinal ?? null;
+}
+
+function linkFrom(target: EventTarget | null): void {
+  setLinked(ordinalOf(target));
+}
+
+function unlinkFrom(event: Event): void {
+  const current = ordinalOf(event.target);
+  if (!current) return;
+  const related = 'relatedTarget' in event ? (event.relatedTarget as EventTarget | null) : null;
+  if (ordinalOf(related) === current) return;
+  setLinked(null);
+}
+
+function setLinked(ordinal: string | null): void {
+  for (const node of root.querySelectorAll<HTMLElement>('[data-ordinal]')) {
+    node.classList.toggle('is-linked', ordinal !== null && node.dataset.ordinal === ordinal);
+  }
+}
+
+function followLink(event: Event): void {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest('input, button, a, label')) return;
+  const sig = event.target.closest<HTMLElement>('#file-preview .sig[data-ordinal]');
+  if (sig?.dataset.ordinal) {
+    revealOrdinal(Number(sig.dataset.ordinal));
+    return;
+  }
+  const row = event.target.closest<HTMLElement>('.toc-row[data-ordinal]');
+  if (row?.dataset.ordinal) revealSlip(Number(row.dataset.ordinal));
+}
+
+function captureFocus(): { id: string; start: number | null; end: number | null } | null {
+  const node = document.activeElement;
+  if (!(node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) || !node.id) return null;
+  return { id: node.id, start: node.selectionStart, end: node.selectionEnd };
+}
+
+function restoreFocus(saved: { id: string; start: number | null; end: number | null } | null): void {
+  if (!saved) return;
+  const node = document.getElementById(saved.id);
+  if (!(node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) return;
+  node.focus({ preventScroll: true });
+  if (node instanceof HTMLTextAreaElement || node.type === 'text' || node.type === 'search') {
+    const start = saved.start ?? node.value.length;
+    const end = saved.end ?? start;
+    node.setSelectionRange(start, end);
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function button(label: string, className: string, onClick: () => void, disabled = false): HTMLButtonElement {

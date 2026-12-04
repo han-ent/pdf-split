@@ -80,6 +80,130 @@ export function outlineForPart(
   return flatToTree(shifted);
 }
 
+export interface TocNode {
+  flatIndex: number;
+  level: number;
+  title: string;
+  page: number;
+  start: number;
+  end: number;
+  children: TocNode[];
+}
+
+export interface TocRow {
+  node: TocNode;
+  depth: number;
+  expanded: boolean;
+  role: 'file' | 'inside' | 'group' | 'orphan';
+  ordinal: number | null;
+  ownerOrdinal: number | null;
+}
+
+/** Outline tree with the same page span used when that bookmark's level is the cut. */
+export function buildToc(flat: readonly FlatBookmark[], totalPages: number): TocNode[] {
+  const ranges = new Map<number, { start: number; end: number }>();
+  for (const level of levelsIn(flat)) {
+    for (const part of planBookmarkSplits(flat, level, totalPages)) {
+      ranges.set(part.flatIndex, { start: part.start, end: part.end });
+    }
+  }
+  const roots: TocNode[] = [];
+  const stack: { level: number; node: TocNode }[] = [];
+  flat.forEach((item, flatIndex) => {
+    const fallbackPage = totalPages < 1 ? 1 : Math.max(1, Math.min(item.page, totalPages));
+    const range = ranges.get(flatIndex) ?? { start: fallbackPage, end: fallbackPage };
+    const node: TocNode = {
+      flatIndex,
+      level: item.level,
+      title: item.title,
+      page: item.page,
+      start: range.start,
+      end: range.end,
+      children: [],
+    };
+    while (stack.length > 0 && stack[stack.length - 1].level >= item.level) stack.pop();
+    if (stack.length === 0) roots.push(node);
+    else stack[stack.length - 1].node.children.push(node);
+    stack.push({ level: item.level, node });
+  });
+  return roots;
+}
+
+/**
+ * Parents to open so the chosen cut is visible.
+ * Short outlines also open the cut itself, one layer of the contents inside each file.
+ */
+export function defaultExpandedIds(roots: readonly TocNode[], splitLevel: number, totalMarks: number): number[] {
+  const ids: number[] = [];
+  const visit = (nodes: readonly TocNode[]) => {
+    for (const node of nodes) {
+      if (node.children.length === 0) continue;
+      const aboveCut = node.level < splitLevel;
+      const shortOutline = totalMarks <= 36 && node.level <= splitLevel;
+      if (aboveCut || shortOutline) ids.push(node.flatIndex);
+      visit(node.children);
+    }
+  };
+  visit(roots);
+  return ids;
+}
+
+export function collectParentIds(roots: readonly TocNode[]): number[] {
+  const ids: number[] = [];
+  const visit = (nodes: readonly TocNode[]) => {
+    for (const node of nodes) {
+      if (node.children.length === 0) continue;
+      ids.push(node.flatIndex);
+      visit(node.children);
+    }
+  };
+  visit(roots);
+  return ids;
+}
+
+function subtreeMatches(node: TocNode, needle: string): boolean {
+  if (node.title.toLowerCase().includes(needle)) return true;
+  return node.children.some((child) => subtreeMatches(child, needle));
+}
+
+export function visibleTocRows(
+  roots: readonly TocNode[],
+  splitLevel: number,
+  ordinalByFlatIndex: ReadonlyMap<number, number>,
+  expanded: ReadonlySet<number>,
+  query: string,
+): TocRow[] {
+  const needle = query.trim().toLowerCase();
+  const filtering = needle.length > 0;
+  const rows: TocRow[] = [];
+  const visit = (nodes: readonly TocNode[], depth: number, ownerOrdinal: number | null) => {
+    for (const node of nodes) {
+      if (filtering && !subtreeMatches(node, needle)) continue;
+      const ordinal = ordinalByFlatIndex.get(node.flatIndex) ?? null;
+      const isFile = ordinal !== null;
+      let role: TocRow['role'];
+      if (isFile) role = 'file';
+      else if (node.level < splitLevel) role = 'group';
+      else if (ownerOrdinal !== null) role = 'inside';
+      else role = 'orphan';
+      const nextOwner = isFile ? ordinal : ownerOrdinal;
+      const childHit = filtering && node.children.some((child) => subtreeMatches(child, needle));
+      const open = node.children.length > 0 && (childHit || expanded.has(node.flatIndex));
+      rows.push({
+        node,
+        depth,
+        expanded: open,
+        role,
+        ordinal: isFile ? ordinal : null,
+        ownerOrdinal: isFile ? ordinal : ownerOrdinal,
+      });
+      if (open) visit(node.children, depth + 1, nextOwner);
+    }
+  };
+  visit(roots, 0, null);
+  return rows;
+}
+
 export function offsetOutline(nodes: readonly OutlineNode[], offset: number): OutlineNode[] {
   return nodes.map((node) => ({
     title: node.title,
