@@ -1,9 +1,17 @@
 /**
- * All user-visible copy lives here.
- * A later English catalog can implement `Catalog` with the same keys.
+ * Korean copy. This is the default language and the source of `Catalog`.
+ * English lives in `en.ts` and must implement the same keys.
+ * Strings that become download names stay here even when the UI is English.
  */
 export const ko = {
   appTitle: 'PDF 나누기',
+  metaDescription:
+    '브라우저에서 PDF를 북마크 기준으로 나누거나 합칩니다. 파일은 서버로 전송되지 않습니다.',
+  langGroup: '언어',
+  langKo: '한',
+  langEn: 'EN',
+  langKoAria: '한국어',
+  langEnAria: 'English',
   kicker: '북마크 목차',
   tagline: '파일은 이 브라우저 밖으로 나가지 않습니다.',
   tabSplit: '나누기',

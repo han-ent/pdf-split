@@ -1,3 +1,4 @@
+import { catalogFor, getLang, setLang, type Catalog, type Lang } from '../i18n';
 import { ko } from '../i18n/ko';
 import {
   buildToc,
@@ -12,7 +13,7 @@ import {
   type TocRow,
 } from '../lib/bookmarks';
 import { outputFileNames, sanitizeFilename } from '../lib/filenames';
-import { errorCodeFrom } from '../lib/errors';
+import { errorCodeFrom, type JobErrorCode } from '../lib/errors';
 import { fileStem, formatBytes } from '../lib/format';
 import { downloadBlob, isPdf, readFile, releaseDownloads } from '../lib/files';
 import { readOutline } from '../lib/outlineRead';
@@ -21,6 +22,24 @@ import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
 import type { BookmarkPart, FlatBookmark, OutlineNode, PagePart } from '../lib/types';
 import { AUTHOR, REPO_URL, visibleBlogUrl } from '../site';
+
+function copy(): Catalog {
+  return catalogFor(getLang());
+}
+
+type SplitIssue =
+  | 'type'
+  | 'needFile'
+  | 'empty'
+  | 'needPick'
+  | 'range-empty'
+  | 'range-format'
+  | 'range-order'
+  | 'range-bounds'
+  | JobErrorCode;
+
+type MergeIssue = 'type' | 'reading' | 'needTwo' | JobErrorCode;
+type ItemIssue = 'empty' | JobErrorCode;
 
 interface LoadedPdf {
   file: File;
@@ -41,7 +60,7 @@ interface MergeItem {
   file: File;
   pageCount: number | null;
   outline: OutlineNode[] | null;
-  error: string | null;
+  error: ItemIssue | null;
 }
 
 type Tab = 'split' | 'merge';
@@ -50,7 +69,7 @@ type SplitKind = 'bookmark' | 'pages';
 let root: HTMLElement;
 let tab: Tab = 'split';
 let busy = false;
-let statusText = '';
+let statusLabel: (() => string) | null = null;
 let progressRatio: number | null = null;
 
 let loaded: LoadedPdf | null = null;
@@ -63,8 +82,8 @@ let pageInput = '';
 let pageParts: PagePart[] | null = null;
 let pageChecked = new Set<number>();
 let splitOutputs: OutputFile[] | null = null;
-let splitError: string | null = null;
-let notice: string | null = null;
+let splitError: SplitIssue | null = null;
+let notice: 'noBookmarks' | null = null;
 let pendingName: string | null = null;
 let tocRoots: TocNode[] = [];
 let expanded = new Set<number>();
@@ -83,7 +102,7 @@ const TAB_COUNT = 6;
 
 let mergeItems: MergeItem[] = [];
 let mergeOutputs: OutputFile[] | null = null;
-let mergeError: string | null = null;
+let mergeError: MergeIssue | null = null;
 let mergeQueue: Promise<void> = Promise.resolve();
 let idSeq = 0;
 
@@ -117,19 +136,49 @@ function render(): void {
 
 function renderHeader(): HTMLElement {
   const header = el('header');
+  const top = el('div', 'topbar');
   const kicker = el('p', 'kicker');
   const mark = el('span', 'kicker-mark');
   mark.setAttribute('aria-hidden', 'true');
-  kicker.append(mark, document.createTextNode(ko.kicker));
-  header.append(kicker, el('h1', '', ko.appTitle), el('p', 'tagline', ko.tagline), tabs());
+  kicker.append(mark, document.createTextNode(copy().kicker));
+  top.append(kicker, langSwitch());
+  header.append(top, el('h1', '', copy().appTitle), el('p', 'tagline', copy().tagline), tabs());
   return header;
+}
+
+function langSwitch(): HTMLElement {
+  const text = copy();
+  const group = el('div', 'lang-switch');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', text.langGroup);
+  group.append(langButton('ko', text.langKo, text.langKoAria), langButton('en', text.langEn, text.langEnAria));
+  return group;
+}
+
+function langButton(lang: Lang, label: string, name: string): HTMLButtonElement {
+  const node = document.createElement('button');
+  node.type = 'button';
+  node.className = 'lang-btn';
+  node.dataset.lang = lang;
+  node.textContent = label;
+  node.title = name;
+  node.setAttribute('aria-pressed', getLang() === lang ? 'true' : 'false');
+  node.setAttribute('aria-label', name);
+  node.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (getLang() === lang) return;
+    setLang(lang);
+    render();
+    document.querySelector<HTMLButtonElement>(`.lang-switch [data-lang="${lang}"]`)?.focus();
+  });
+  return node;
 }
 
 function tabs(): HTMLElement {
   const bar = el('div', 'tabs');
   bar.append(
-    tabButton(ko.tabSplit, tab === 'split', () => switchTab('split')),
-    tabButton(ko.tabMerge, tab === 'merge', () => switchTab('merge')),
+    tabButton(copy().tabSplit, tab === 'split', () => switchTab('split')),
+    tabButton(copy().tabMerge, tab === 'merge', () => switchTab('merge')),
   );
   return bar;
 }
@@ -149,19 +198,19 @@ function switchTab(next: Tab): void {
 function renderSplit(): HTMLElement {
   const stack = el('div', 'stack');
   if (!loaded) {
-    stack.append(dropZone(ko.dropSplit, false, (files) => void openSplit(files)));
+    stack.append(dropZone(copy().dropSplit, false, (files) => void openSplit(files)));
     if (pendingName) {
       const card = el('div', 'card');
-      card.append(el('div', 'filename', pendingName), el('p', 'meta', ko.opening));
+      card.append(el('div', 'filename', pendingName), el('p', 'meta', copy().opening));
       stack.append(card);
     }
   } else {
     stack.append(fileBar(), splitCard());
   }
   stack.append(statusBlock());
-  if (splitError) stack.append(banner(splitError, 'error'));
-  if (notice) stack.append(banner(notice, 'notice'));
-  if (splitOutputs && splitOutputs.length > 0) stack.append(resultCard(splitOutputs, splitZipName(), ko.resultKicker));
+  if (splitError) stack.append(banner(splitIssueText(splitError), 'error'));
+  if (notice) stack.append(banner(copy().noBookmarks, 'notice'));
+  if (splitOutputs && splitOutputs.length > 0) stack.append(resultCard(splitOutputs, splitZipName(), copy().resultKicker));
   return stack;
 }
 
@@ -170,9 +219,9 @@ function fileBar(): HTMLElement {
   const text = el('div');
   text.append(
     el('div', 'filename', loaded!.file.name),
-    el('p', 'meta', ko.fileMeta(loaded!.pageCount, loaded!.flat.length, formatBytes(loaded!.file.size))),
+    el('p', 'meta', copy().fileMeta(loaded!.pageCount, loaded!.flat.length, formatBytes(loaded!.file.size))),
   );
-  card.append(text, button(ko.otherFile, 'btn secondary', () => clearSplit()));
+  card.append(text, button(copy().otherFile, 'btn secondary', () => clearSplit()));
   return card;
 }
 
@@ -202,20 +251,20 @@ function splitCard(): HTMLElement {
   card.append(segment());
   if (kind === 'bookmark') card.append(bookmarkBody());
   else card.append(pageBody());
-  card.append(actionBar(ko.startSplit(splitExportCount()), () => void exportSplit(), splitExportCount() === 0));
+  card.append(actionBar(copy().startSplit(splitExportCount()), () => void exportSplit(), splitExportCount() === 0));
   return card;
 }
 
 function segment(): HTMLElement {
   const bar = el('div', 'segment');
-  const marks = button(ko.modeBookmark, '', () => {
+  const marks = button(copy().modeBookmark, '', () => {
     kind = 'bookmark';
     splitOutputs = null;
     render();
   });
   marks.setAttribute('aria-pressed', kind === 'bookmark' ? 'true' : 'false');
   marks.disabled = busy || !loaded || loaded.flat.length === 0;
-  const pages = button(ko.modePages, '', () => {
+  const pages = button(copy().modePages, '', () => {
     kind = 'pages';
     splitOutputs = null;
     render();
@@ -231,10 +280,10 @@ function bookmarkBody(): HTMLElement {
   const levels = levelsIn(flat);
   const chips = el('div', 'level-tabs');
   chips.setAttribute('role', 'group');
-  chips.setAttribute('aria-label', ko.modeBookmark);
+  chips.setAttribute('aria-label', copy().modeBookmark);
   for (const item of levels) {
     const count = planBookmarkSplits(flat, item, loaded!.pageCount).length;
-    const chip = button(ko.level(item), 'level-tab', () => {
+    const chip = button(copy().level(item), 'level-tab', () => {
       level = item;
       const next = planBookmarkSplits(flat, level, loaded!.pageCount);
       selected = new Set(next.map((part) => part.ordinal));
@@ -246,7 +295,7 @@ function bookmarkBody(): HTMLElement {
       render();
     });
     chip.setAttribute('aria-pressed', item === level ? 'true' : 'false');
-    chip.setAttribute('aria-label', ko.levelTabAria(item, count));
+    chip.setAttribute('aria-label', copy().levelTabAria(item, count));
     chip.append(el('span', 'level-count', String(count)));
     chips.append(chip);
   }
@@ -254,21 +303,21 @@ function bookmarkBody(): HTMLElement {
   const plan = view?.plan ?? [];
   const tools = el('div', 'row tool-row');
   tools.append(
-    button(ko.selectAll, 'btn ghost', () => {
+    button(copy().selectAll, 'btn ghost', () => {
       selected = new Set(plan.map((part) => part.ordinal));
       splitOutputs = null;
       render();
     }),
-    button(ko.selectNone, 'btn ghost', () => {
+    button(copy().selectNone, 'btn ghost', () => {
       selected = new Set();
       splitOutputs = null;
       render();
     }),
-    button(ko.expandAll, 'btn ghost', () => {
+    button(copy().expandAll, 'btn ghost', () => {
       expanded = new Set(collectParentIds(tocRoots));
       render();
     }),
-    button(ko.collapseAll, 'btn ghost', () => {
+    button(copy().collapseAll, 'btn ghost', () => {
       expanded = new Set(defaultExpandedIds(tocRoots, level, Number.POSITIVE_INFINITY));
       render();
     }),
@@ -277,8 +326,8 @@ function bookmarkBody(): HTMLElement {
   search.type = 'search';
   search.id = 'toc-search';
   search.className = 'toc-search';
-  search.placeholder = ko.searchToc;
-  search.setAttribute('aria-label', ko.searchToc);
+  search.placeholder = copy().searchToc;
+  search.setAttribute('aria-label', copy().searchToc);
   search.autocomplete = 'off';
   search.value = treeQuery;
   search.disabled = busy;
@@ -295,18 +344,18 @@ function bookmarkBody(): HTMLElement {
   const tree = el('div', 'tree-scroll');
   tree.id = 'bookmark-tree';
   tree.setAttribute('role', 'tree');
-  tree.setAttribute('aria-label', ko.tocLabel);
+  tree.setAttribute('aria-label', copy().tocLabel);
   const treeHeading = treeQuery.trim()
-    ? `${ko.tocLabel} · ${ko.searchCount(view?.rows.length ?? 0)}`
-    : ko.tocLabel;
+    ? `${copy().tocLabel} · ${copy().searchCount(view?.rows.length ?? 0)}`
+    : copy().tocLabel;
   treeCol.append(el('h2', 'pane-title', treeHeading), tree);
 
   const sigCol = el('div', 'sig-column');
   const head = el('div', 'sig-head');
   const excluded = plan.length - selectedCount(plan);
   head.append(
-    el('h2', 'pane-title', ko.previewTitle),
-    el('p', 'meta', ko.previewSummary(selectedCount(plan), excluded)),
+    el('h2', 'pane-title', copy().previewTitle),
+    el('p', 'meta', copy().previewSummary(selectedCount(plan), excluded)),
   );
   const slips = el('div', 'sig-scroll');
   slips.id = 'file-preview';
@@ -318,9 +367,9 @@ function bookmarkBody(): HTMLElement {
     tools,
     toolbar,
     stage,
-    el('p', 'hint', ko.previewHint),
-    el('p', 'hint', ko.splitHint),
-    el('p', 'hint', ko.subNote),
+    el('p', 'hint', copy().previewHint),
+    el('p', 'hint', copy().splitHint),
+    el('p', 'hint', copy().subNote),
   );
   return box;
 }
@@ -363,43 +412,44 @@ function pageBody(): HTMLElement {
   input.inputMode = 'numeric';
   input.id = 'every-n';
   input.value = String(everyN);
-  input.setAttribute('aria-label', ko.everyLabel);
+  input.setAttribute('aria-label', copy().everyLabel);
   input.addEventListener('input', () => {
     const value = Number(input.value);
     if (Number.isInteger(value) && value > 0) everyN = value;
   });
   every.append(
     input,
-    el('span', 'inline-label', ko.everyLabel),
-    button(ko.apply, 'btn secondary', () => applyEvery(Number(input.value))),
+    el('span', 'inline-label', copy().everyLabel),
+    button(copy().apply, 'btn secondary', () => applyEvery(Number(input.value))),
   );
 
   const field = el('div', 'field');
-  const label = el('label', '', ko.customRanges);
+  const label = el('label', '', copy().customRanges);
   label.setAttribute('for', 'ranges');
   const area = document.createElement('textarea');
   area.id = 'ranges';
   area.rows = 5;
-  area.placeholder = ko.rangePlaceholder;
+  area.placeholder = copy().rangePlaceholder;
   area.value = pageInput;
   area.addEventListener('input', () => {
     pageInput = area.value;
   });
-  field.append(label, area, el('p', 'help', ko.rangeHelp));
+  field.append(label, area, el('p', 'help', copy().rangeHelp));
   const applyRow = el('div', 'row');
   applyRow.style.marginTop = '8px';
-  applyRow.append(button(ko.apply, 'btn secondary', () => applyCustom(area.value)));
+  applyRow.append(button(copy().apply, 'btn secondary', () => applyCustom(area.value)));
   field.append(applyRow);
   box.append(every, field, prefixCheck(), pagePreview());
   return box;
 }
 
 function pagePreview(): HTMLElement {
-  if (!pageParts || pageParts.length === 0) return el('p', 'hint', ko.rangeEmpty);
+  if (!pageParts || pageParts.length === 0) return el('p', 'hint', copy().rangeEmpty);
   const list = el('ul', 'preview');
-  const titles = pageParts.map((part) => part.title.trim() || ko.partTitle(part.start, part.end));
+  const fileTitle = (part: PagePart) => part.title.trim() || ko.partTitle(part.start, part.end);
+  const titles = pageParts.map((part) => part.title.trim() || copy().partTitle(part.start, part.end));
   const chosen = pageParts.filter((_, index) => pageChecked.has(index));
-  const chosenTitles = chosen.map((part) => part.title.trim() || ko.partTitle(part.start, part.end));
+  const chosenTitles = chosen.map(fileTitle);
   const names = outputFileNames(chosenTitles, prefix, ko.fallbackTitle);
   const nameByIndex = new Map<number, string>();
   pageParts.forEach((_, index) => {
@@ -423,7 +473,7 @@ function pagePreview(): HTMLElement {
     });
     const text = el('div', 'name');
     text.append(el('div', 'filename', titles[index]), el('div', 'bm-file', nameByIndex.get(index) ?? ''));
-    item.append(box, text, el('span', 'bm-range', ko.pageSpan(part.start, part.end, part.end - part.start + 1)));
+    item.append(box, text, el('span', 'bm-range', copy().pageSpan(part.start, part.end, part.end - part.start + 1)));
     list.append(item);
   });
   return list;
@@ -433,7 +483,7 @@ function applyEvery(size: number): void {
   if (!loaded) return;
   const parsed = rangesEvery(loaded.pageCount, size);
   if (!parsed.ok) {
-    splitError = rangeMessage(parsed.code);
+    splitError = rangeIssue(parsed.code);
     render();
     return;
   }
@@ -446,7 +496,7 @@ function applyCustom(input: string): void {
   pageInput = input;
   const parsed = parsePageRanges(input, loaded.pageCount);
   if (!parsed.ok) {
-    splitError = rangeMessage(parsed.code);
+    splitError = rangeIssue(parsed.code);
     render();
     return;
   }
@@ -474,7 +524,7 @@ function prefixCheck(): HTMLElement {
     render();
   });
   const text = el('span');
-  text.append(document.createTextNode(`${ko.prefix} `), el('span', 'meta', ko.prefixExample));
+  text.append(document.createTextNode(`${copy().prefix} `), el('span', 'meta', copy().prefixExample));
   label.append(box, text);
   return label;
 }
@@ -492,7 +542,7 @@ function splitExportCount(): number {
 async function openSplit(files: File[]): Promise<void> {
   const file = files.find(isPdf);
   if (!file) {
-    splitError = files.length ? ko.errType : ko.errNeedFile;
+    splitError = files.length ? 'type' : 'needFile';
     render();
     return;
   }
@@ -506,12 +556,12 @@ async function openSplit(files: File[]): Promise<void> {
   render();
   try {
     const bytes = await readFile(file, (ratio) => {
-      showProgress(ratio * 0.75, ko.readingPct(Math.round(ratio * 100)));
+      showProgress(ratio * 0.75, () => copy().readingPct(Math.round(ratio * 100)));
     });
-    showProgress(0.85, ko.opening);
+    showProgress(0.85, () => copy().opening);
     const { pageCount, flat } = await readOutline(bytes);
     if (pageCount < 1) {
-      splitError = ko.errEmpty;
+      splitError = 'empty';
       return;
     }
     loaded = { file, pageCount, flat };
@@ -527,18 +577,18 @@ async function openSplit(files: File[]): Promise<void> {
     const plan = planBookmarkSplits(flat, level, pageCount);
     selected = new Set(plan.map((part) => part.ordinal));
     kind = flat.length > 0 ? 'bookmark' : 'pages';
-    notice = flat.length > 0 ? null : ko.noBookmarks;
+    notice = flat.length > 0 ? null : 'noBookmarks';
     pageParts = null;
     pageInput = '';
     pageChecked = new Set();
   } catch (err) {
     console.error(err);
-    splitError = messageFor(err);
+    splitError = jobCode(err);
     loaded = null;
   } finally {
     busy = false;
     pendingName = null;
-    statusText = '';
+    statusLabel = null;
     progressRatio = null;
     render();
   }
@@ -549,7 +599,7 @@ async function exportSplit(): Promise<void> {
   const pieces = kind === 'bookmark' ? bookmarkPieces() : pagePieces();
   if (!pieces) return;
   if (pieces.length === 0) {
-    splitError = ko.errNeedPick;
+    splitError = 'needPick';
     render();
     return;
   }
@@ -559,9 +609,9 @@ async function exportSplit(): Promise<void> {
   releaseDownloads();
   render();
   try {
-    showProgress(0.05, ko.opening);
+    showProgress(0.05, () => copy().opening);
     const bytes = await readFile(loaded.file, (ratio) => {
-      showProgress(0.05 + ratio * 0.15, ko.readingPct(Math.round(ratio * 100)));
+      showProgress(0.05 + ratio * 0.15, () => copy().readingPct(Math.round(ratio * 100)));
     });
     const buffer = bytes.buffer as ArrayBuffer;
     const done = await runJob({ op: 'split', buffer, pieces }, [buffer], paintJob);
@@ -579,10 +629,10 @@ async function exportSplit(): Promise<void> {
     focusResults = true;
   } catch (err) {
     console.error(err);
-    splitError = messageFor(err);
+    splitError = jobCode(err);
   } finally {
     busy = false;
-    statusText = '';
+    statusLabel = null;
     progressRatio = null;
     render();
   }
@@ -616,7 +666,7 @@ function pagePieces() {
   if (!parts || source.trim() !== formatPageParts(parts).trim()) {
     const parsed = parsePageRanges(source, loaded.pageCount);
     if (!parsed.ok) {
-      splitError = rangeMessage(parsed.code);
+      splitError = rangeIssue(parsed.code);
       render();
       return null;
     }
@@ -648,13 +698,13 @@ function splitZipName(): string {
 
 function renderMerge(): HTMLElement {
   const stack = el('div', 'stack');
-  stack.append(dropZone(ko.dropMerge, true, (files) => addMerge(files)));
+  stack.append(dropZone(copy().dropMerge, true, (files) => addMerge(files)));
   const card = el('div', 'card');
   const head = el('div', 'filebar');
-  head.append(el('h2', '', ko.tabMerge));
+  head.append(el('h2', '', copy().tabMerge));
   if (mergeItems.length > 0) {
     head.append(
-      button(ko.clearList, 'btn ghost', () => {
+      button(copy().clearList, 'btn ghost', () => {
         mergeItems = [];
         mergeOutputs = null;
         mergeError = null;
@@ -663,15 +713,15 @@ function renderMerge(): HTMLElement {
       }),
     );
   }
-  card.append(head, el('p', 'hint', ko.mergeHint));
-  if (mergeItems.length === 0) card.append(el('p', 'hint', ko.emptyMerge));
+  card.append(head, el('p', 'hint', copy().mergeHint));
+  if (mergeItems.length === 0) card.append(el('p', 'hint', copy().emptyMerge));
   else card.append(mergeList());
   card.append(
-    actionBar(ko.mergeRun, () => void runMerge(), readyMerge().length < 2),
+    actionBar(copy().mergeRun, () => void runMerge(), readyMerge().length < 2),
   );
   stack.append(card, statusBlock());
-  if (mergeError) stack.append(banner(mergeError, 'error'));
-  if (mergeOutputs && mergeOutputs.length > 0) stack.append(resultCard(mergeOutputs, null, ko.mergeKicker));
+  if (mergeError) stack.append(banner(mergeIssueText(mergeError), 'error'));
+  if (mergeOutputs && mergeOutputs.length > 0) stack.append(resultCard(mergeOutputs, null, copy().mergeKicker));
   return stack;
 }
 
@@ -686,20 +736,20 @@ function mergeList(): HTMLElement {
     const row = el('div', 'merge-item');
     row.dataset.index = String(index);
     const handle = el('span', 'handle');
-    handle.title = ko.dragHandle;
+    handle.title = copy().dragHandle;
     handle.append(el('i'), el('i'), el('i'));
     const body = el('div', 'merge-body');
     const meta = item.error
-      ? item.error
+      ? itemIssueText(item.error)
       : item.pageCount === null
-        ? ko.readingRow
-        : ko.fileMeta(item.pageCount, item.outline?.length ? countNodes(item.outline) : 0, formatBytes(item.file.size));
+        ? copy().readingRow
+        : copy().fileMeta(item.pageCount, item.outline?.length ? countNodes(item.outline) : 0, formatBytes(item.file.size));
     body.append(el('div', 'merge-name', item.file.name), el('div', 'meta', meta));
     const actions = el('div', 'merge-actions');
     actions.append(
-      button(ko.moveUp, 'btn ghost', () => reorder(index, index - 1), index === 0),
-      button(ko.moveDown, 'btn ghost', () => reorder(index, index + 1), index === mergeItems.length - 1),
-      button(ko.remove, 'btn ghost', () => {
+      button(copy().moveUp, 'btn ghost', () => reorder(index, index - 1), index === 0),
+      button(copy().moveDown, 'btn ghost', () => reorder(index, index + 1), index === mergeItems.length - 1),
+      button(copy().remove, 'btn ghost', () => {
         mergeItems = mergeItems.filter((entry) => entry.id !== item.id);
         mergeOutputs = null;
         render();
@@ -778,7 +828,7 @@ function bindDrag(list: HTMLElement): void {
 function addMerge(files: File[]): void {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) {
-    mergeError = ko.errType;
+    mergeError = 'type';
     render();
     return;
   }
@@ -796,22 +846,22 @@ async function readMergeItem(item: MergeItem): Promise<void> {
   if (!mergeItems.some((entry) => entry.id === item.id)) return;
   try {
     const bytes = await readFile(item.file, (ratio) => {
-      if (tab === 'merge') showProgress(ratio, ko.readingPct(Math.round(ratio * 100)));
+      if (tab === 'merge') showProgress(ratio, () => copy().readingPct(Math.round(ratio * 100)));
     });
     if (!mergeItems.some((entry) => entry.id === item.id)) return;
     const { pageCount, flat } = await readOutline(bytes);
     if (!mergeItems.some((entry) => entry.id === item.id)) return;
-    if (pageCount < 1) item.error = ko.errEmpty;
+    if (pageCount < 1) item.error = 'empty';
     else {
       item.pageCount = pageCount;
       item.outline = flatToTree(flat);
     }
   } catch (err) {
     console.error(err);
-    item.error = messageFor(err);
+    item.error = jobCode(err);
   } finally {
     if (tab === 'merge' && !busy) {
-      statusText = '';
+      statusLabel = null;
       progressRatio = null;
       render();
     }
@@ -821,13 +871,13 @@ async function readMergeItem(item: MergeItem): Promise<void> {
 async function runMerge(): Promise<void> {
   if (busy) return;
   if (mergeItems.some((item) => item.pageCount === null && !item.error)) {
-    mergeError = ko.errReading;
+    mergeError = 'reading';
     render();
     return;
   }
   const ready = readyMerge();
   if (ready.length < 2) {
-    mergeError = ko.errNeedTwo;
+    mergeError = 'needTwo';
     render();
     return;
   }
@@ -841,7 +891,7 @@ async function runMerge(): Promise<void> {
     const transfer: ArrayBuffer[] = [];
     for (let index = 0; index < ready.length; index += 1) {
       const item = ready[index];
-      showProgress(index / ready.length * 0.2, ko.readingPct(Math.round((index / ready.length) * 100)));
+      showProgress(index / ready.length * 0.2, () => copy().readingPct(Math.round((index / ready.length) * 100)));
       const bytes = await readFile(item.file, () => {});
       const buffer = bytes.buffer as ArrayBuffer;
       files.push({
@@ -863,10 +913,10 @@ async function runMerge(): Promise<void> {
     focusResults = true;
   } catch (err) {
     console.error(err);
-    mergeError = messageFor(err);
+    mergeError = jobCode(err);
   } finally {
     busy = false;
-    statusText = '';
+    statusLabel = null;
     progressRatio = null;
     render();
   }
@@ -881,10 +931,10 @@ function resultCard(files: OutputFile[], zipName: string | null, kicker: string)
     if (!prefersReducedMotion()) card.classList.add('is-settling');
     card.setAttribute('aria-live', 'polite');
   }
-  const title = files.length === 1 && !zipName ? ko.mergeDone : ko.resultSplit(files.length);
+  const title = files.length === 1 && !zipName ? copy().mergeDone : copy().resultSplit(files.length);
   const head = el('div', 'result-head');
   head.append(el('p', 'result-kicker', kicker), el('h2', '', title));
-  if (zipName) head.append(el('p', 'meta', ko.resultHint));
+  if (zipName) head.append(el('p', 'meta', copy().resultHint));
   const list = el('ul', 'results');
   files.forEach((file, index) => {
     const item = el('li');
@@ -893,19 +943,19 @@ function resultCard(files: OutputFile[], zipName: string | null, kicker: string)
     const body = el('div', 'result-name');
     body.append(el('div', 'sig-file', file.filename));
     if (file.start !== undefined && file.end !== undefined) {
-      body.append(el('div', 'sig-meta', ko.pageSpan(file.start, file.end, file.end - file.start + 1)));
+      body.append(el('div', 'sig-meta', copy().pageSpan(file.start, file.end, file.end - file.start + 1)));
     }
-    if (file.title) body.append(el('div', 'bm-file', file.title));
+    if (file.title) body.append(el('div', 'bm-file', shownTitle(file.title, file.start, file.end)));
     const saved = savedFiles.has(file.filename);
-    const save = button(saved ? ko.saved : ko.saveOne, saved ? 'btn secondary is-saved' : 'btn secondary', () => {
+    const save = button(saved ? copy().saved : copy().saveOne, saved ? 'btn secondary is-saved' : 'btn secondary', () => {
       savedFiles = new Set(savedFiles);
       savedFiles.add(file.filename);
       downloadBlob(file.blob, file.filename);
       render();
     });
     if (saved) {
-      save.setAttribute('aria-label', ko.saveAgain);
-      save.title = ko.saveAgain;
+      save.setAttribute('aria-label', copy().saveAgain);
+      save.title = copy().saveAgain;
     }
     item.append(el('span', 'sig-index', String(index + 1).padStart(2, '0')), body, save);
     list.append(item);
@@ -914,19 +964,19 @@ function resultCard(files: OutputFile[], zipName: string | null, kicker: string)
   if (zipName && files.length > 1) {
     const bar = el('div', 'action-bar');
     const zip = button(
-      zipSaved ? ko.zipSaved : ko.saveZipAll,
+      zipSaved ? copy().zipSaved : copy().saveZipAll,
       zipSaved ? 'btn primary is-saved' : 'btn primary',
       () => void zipOutputs(files, zipName),
     );
-    if (zipSaved) zip.title = ko.saveZipAll;
+    if (zipSaved) zip.title = copy().saveZipAll;
     bar.append(zip);
     card.append(bar);
   } else if (files.length === 1) {
     const bar = el('div', 'action-bar');
-    const label = zipName ? ko.exportOne : ko.downloadMerged;
+    const label = zipName ? copy().exportOne : copy().downloadMerged;
     const file = files[0];
     const saved = savedFiles.has(file.filename);
-    bar.append(button(saved ? ko.saved : label, saved ? 'btn primary is-saved' : 'btn primary', () => {
+    bar.append(button(saved ? copy().saved : label, saved ? 'btn primary is-saved' : 'btn primary', () => {
       savedFiles = new Set(savedFiles);
       savedFiles.add(file.filename);
       downloadBlob(file.blob, file.filename);
@@ -942,7 +992,7 @@ async function zipOutputs(files: OutputFile[], filename: string): Promise<void> 
   busy = true;
   render();
   try {
-    showProgress(null, ko.zipping);
+    showProgress(null, () => copy().zipping);
     const payload = [];
     const transfer: ArrayBuffer[] = [];
     for (const file of files) {
@@ -955,10 +1005,10 @@ async function zipOutputs(files: OutputFile[], filename: string): Promise<void> 
     zipSaved = true;
   } catch (err) {
     console.error(err);
-    splitError = messageFor(err);
+    splitError = jobCode(err);
   } finally {
     busy = false;
-    statusText = '';
+    statusLabel = null;
     progressRatio = null;
     render();
   }
@@ -970,18 +1020,24 @@ function actionBar(label: string, onClick: () => void, disabled: boolean): HTMLE
   return bar;
 }
 
+function currentStatus(): string {
+  return statusLabel ? statusLabel() : '';
+}
+
 function statusBlock(): HTMLElement {
+  const text = currentStatus();
   const box = el('div');
-  const status = el('p', 'status', statusText);
+  const status = el('p', 'status', text);
   status.id = 'status';
   status.setAttribute('aria-live', 'polite');
-  status.hidden = !statusText;
+  status.hidden = !text;
   const progress = el('div', 'progress');
   progress.id = 'progress';
   progress.setAttribute('role', 'progressbar');
   progress.setAttribute('aria-valuemin', '0');
   progress.setAttribute('aria-valuemax', '100');
   progress.hidden = !busy;
+  if (text) progress.setAttribute('aria-valuetext', text);
   const bar = el('div');
   bar.id = 'bar';
   if (progressRatio === null) bar.classList.add('indeterminate');
@@ -994,20 +1050,23 @@ function statusBlock(): HTMLElement {
   return box;
 }
 
-function showProgress(ratio: number | null, text: string): void {
-  statusText = text;
+function showProgress(ratio: number | null, label: () => string): void {
+  statusLabel = label;
   progressRatio = ratio;
+  const text = label();
   const status = document.getElementById('status');
   const progress = document.getElementById('progress');
   const bar = document.getElementById('bar');
   if (status) {
-    status.hidden = false;
+    status.hidden = !text;
     status.textContent = text;
   }
   if (progress) {
     progress.hidden = false;
     if (ratio === null) progress.removeAttribute('aria-valuenow');
     else progress.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    if (text) progress.setAttribute('aria-valuetext', text);
+    else progress.removeAttribute('aria-valuetext');
   }
   if (bar) {
     bar.classList.toggle('indeterminate', ratio === null);
@@ -1017,20 +1076,20 @@ function showProgress(ratio: number | null, text: string): void {
 
 function paintJob(progress: ProgressEvent): void {
   if (progress.phase === 'zip') {
-    showProgress(null, ko.zipping);
+    showProgress(null, () => copy().zipping);
     return;
   }
   if (progress.phase === 'load') {
-    showProgress(0.2, ko.opening);
+    showProgress(0.2, () => copy().opening);
     return;
   }
   if (progress.phase === 'file') {
     const ratio = progress.total > 0 ? progress.done / progress.total : 0;
-    showProgress(0.15 + ratio * 0.8, ko.merging(progress.done, progress.total));
+    showProgress(0.15 + ratio * 0.8, () => copy().merging(progress.done, progress.total));
     return;
   }
   const ratio = progress.total > 0 ? progress.done / progress.total : 0;
-  showProgress(0.15 + ratio * 0.8, ko.progressSplit(progress.done, progress.total, progress.title));
+  showProgress(0.15 + ratio * 0.8, () => copy().progressSplit(progress.done, progress.total, progress.title));
 }
 
 function banner(text: string, tone: 'error' | 'notice'): HTMLElement {
@@ -1053,7 +1112,7 @@ function dropZone(label: string, multiple: boolean, onFiles: (files: File[]) => 
     if (files.length > 0) onFiles(files);
   });
   const zone = el('div', 'drop');
-  const pick = button(multiple ? ko.addFiles : ko.chooseFile, 'btn secondary', () => input.click());
+  const pick = button(multiple ? copy().addFiles : copy().chooseFile, 'btn secondary', () => input.click());
   const ribbon = el('span', 'drop-ribbon');
   ribbon.setAttribute('aria-hidden', 'true');
   zone.append(ribbon, el('p', 'drop-label', label), pick, input);
@@ -1076,25 +1135,80 @@ function dropZone(label: string, multiple: boolean, onFiles: (files: File[]) => 
   return zone;
 }
 
-function messageFor(err: unknown): string {
-  const code = err instanceof JobError ? err.code : errorCodeFrom(err);
-  if (code === 'encrypted') return ko.errEncrypted;
-  if (code === 'read') return ko.errRead;
-  return ko.errProcess;
+function jobCode(err: unknown): JobErrorCode {
+  return err instanceof JobError ? err.code : errorCodeFrom(err);
 }
 
-function rangeMessage(code: RangeErrorCode): string {
-  if (code === 'empty') return ko.errRangeEmpty;
-  if (code === 'order') return ko.errRangeOrder;
-  if (code === 'bounds') return ko.errRangeBounds;
-  return ko.errRangeFormat;
+function rangeIssue(code: RangeErrorCode): SplitIssue {
+  if (code === 'empty') return 'range-empty';
+  if (code === 'order') return 'range-order';
+  if (code === 'bounds') return 'range-bounds';
+  return 'range-format';
+}
+
+function splitIssueText(code: SplitIssue): string {
+  const text = copy();
+  switch (code) {
+    case 'type':
+      return text.errType;
+    case 'needFile':
+      return text.errNeedFile;
+    case 'empty':
+      return text.errEmpty;
+    case 'needPick':
+      return text.errNeedPick;
+    case 'range-empty':
+      return text.errRangeEmpty;
+    case 'range-format':
+      return text.errRangeFormat;
+    case 'range-order':
+      return text.errRangeOrder;
+    case 'range-bounds':
+      return text.errRangeBounds;
+    case 'encrypted':
+      return text.errEncrypted;
+    case 'read':
+      return text.errRead;
+    case 'process':
+      return text.errProcess;
+  }
+}
+
+function mergeIssueText(code: MergeIssue): string {
+  const text = copy();
+  switch (code) {
+    case 'type':
+      return text.errType;
+    case 'reading':
+      return text.errReading;
+    case 'needTwo':
+      return text.errNeedTwo;
+    case 'encrypted':
+      return text.errEncrypted;
+    case 'read':
+      return text.errRead;
+    case 'process':
+      return text.errProcess;
+  }
+}
+
+function itemIssueText(code: ItemIssue): string {
+  if (code === 'empty') return copy().errEmpty;
+  return splitIssueText(code);
+}
+
+/** Show a generated Korean filename label in the active language. Bookmark titles stay as written. */
+function shownTitle(title: string, start?: number, end?: number): string {
+  if (start !== undefined && end !== undefined && title === ko.partTitle(start, end)) return copy().partTitle(start, end);
+  if (title === ko.fallbackTitle) return copy().fallbackTitle;
+  return title;
 }
 
 function renderFooter(): HTMLElement {
   const footer = el('footer', 'site-footer');
-  footer.append(el('span', 'site-credit', ko.footerCredit(AUTHOR)), footerSep(), footerLink(ko.footerRepo, REPO_URL, ko.footerRepoAria));
+  footer.append(el('span', 'site-credit', copy().footerCredit(AUTHOR)), footerSep(), footerLink(copy().footerRepo, REPO_URL, copy().footerRepoAria));
   const blog = visibleBlogUrl();
-  if (blog) footer.append(footerSep(), footerLink(ko.footerBlog, blog, ko.footerBlogAria));
+  if (blog) footer.append(footerSep(), footerLink(copy().footerBlog, blog, copy().footerBlogAria));
   return footer;
 }
 
@@ -1199,7 +1313,7 @@ function paintTree(scroller: HTMLElement): void {
     TOC_ROW,
     treeScrollTop,
     (index) => tocRow(rows[index], index, rows.length, names),
-    () => el('p', 'window-empty', treeQuery.trim() ? ko.searchEmpty : ko.noBookmarks),
+    () => el('p', 'window-empty', treeQuery.trim() ? copy().searchEmpty : copy().noBookmarks),
   );
 }
 
@@ -1213,12 +1327,12 @@ function paintPreview(scroller: HTMLElement): void {
     SIG_ROW,
     previewScrollTop,
     (index) => sigRow(plan[index], names),
-    () => el('p', 'window-empty', ko.previewEmpty),
+    () => el('p', 'window-empty', copy().previewEmpty),
   );
 }
 
 function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, string>): HTMLElement {
-  const title = row.node.title || ko.fallbackTitle;
+  const title = row.node.title || copy().fallbackTitle;
   const node = el('div', `toc-row role-${row.role}`);
   node.style.height = `${TOC_ROW}px`;
   node.style.setProperty('--depth', String(Math.min(row.depth, 7)));
@@ -1238,7 +1352,7 @@ function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, 
     twist.type = 'button';
     twist.className = 'twisty';
     twist.setAttribute('aria-expanded', row.expanded ? 'true' : 'false');
-    twist.setAttribute('aria-label', row.expanded ? ko.collapseSection(title) : ko.expandSection(title));
+    twist.setAttribute('aria-label', row.expanded ? copy().collapseSection(title) : copy().expandSection(title));
     twist.append(chevron());
     twist.addEventListener('click', () => toggleExpanded(row.node.flatIndex));
     node.append(twist);
@@ -1252,7 +1366,7 @@ function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, 
     box.className = 'toc-check';
     box.checked = selected.has(row.ordinal);
     box.disabled = busy;
-    box.setAttribute('aria-label', ko.includeSection(title));
+    box.setAttribute('aria-label', copy().includeSection(title));
     const ordinal = row.ordinal;
     box.addEventListener('change', () => toggleSelected(ordinal, box.checked));
     node.append(box);
@@ -1263,7 +1377,7 @@ function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, 
   const label = el('span', 'toc-title', title);
   label.title = title;
   const pages = row.node.end - row.node.start + 1;
-  line.append(label, el('span', 'toc-dots'), el('span', 'toc-range', ko.pageSpan(row.node.start, row.node.end, pages)));
+  line.append(label, el('span', 'toc-dots'), el('span', 'toc-range', copy().pageSpan(row.node.start, row.node.end, pages)));
   const sub = el('div', 'toc-sub', tocSubtext(row, names));
   sub.title = sub.textContent ?? '';
   main.append(line, sub);
@@ -1273,18 +1387,18 @@ function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, 
 
 function tocSubtext(row: TocRow, names: Map<number, string>): string {
   if (row.role === 'file' && row.ordinal !== null) {
-    if (!selected.has(row.ordinal)) return ko.excluded;
+    if (!selected.has(row.ordinal)) return copy().excluded;
     return names.get(row.ordinal) ?? '';
   }
-  if (!row.expanded && row.node.children.length > 0) return ko.childCount(row.node.children.length);
-  if (row.role === 'inside' || row.role === 'orphan') return ko.insideFile;
-  if (row.node.children.length > 0) return ko.childCount(row.node.children.length);
+  if (!row.expanded && row.node.children.length > 0) return copy().childCount(row.node.children.length);
+  if (row.role === 'inside' || row.role === 'orphan') return copy().insideFile;
+  if (row.node.children.length > 0) return copy().childCount(row.node.children.length);
   return '';
 }
 
 function sigRow(part: BookmarkPart, names: Map<number, string>): HTMLElement {
   const on = selected.has(part.ordinal);
-  const title = part.title || ko.fallbackTitle;
+  const title = part.title || copy().fallbackTitle;
   const row = el('article', `sig${on ? '' : ' is-off'}`);
   row.dataset.ordinal = String(part.ordinal);
   row.style.height = `${SIG_ROW}px`;
@@ -1294,15 +1408,15 @@ function sigRow(part: BookmarkPart, names: Map<number, string>): HTMLElement {
   box.className = 'toc-check';
   box.checked = on;
   box.disabled = busy;
-  box.setAttribute('aria-label', ko.includeSection(title));
+  box.setAttribute('aria-label', copy().includeSection(title));
   box.addEventListener('change', () => toggleSelected(part.ordinal, box.checked));
   const body = el('div', 'sig-body');
-  const file = el('div', 'sig-file', on ? (names.get(part.ordinal) ?? '') : ko.excluded);
+  const file = el('div', 'sig-file', on ? (names.get(part.ordinal) ?? '') : copy().excluded);
   file.title = file.textContent ?? '';
   const line = el('div', 'sig-line');
   const name = el('span', 'sig-title', title);
   name.title = title;
-  line.append(name, el('span', 'sig-meta', ko.pageSpan(part.start, part.end, part.end - part.start + 1)));
+  line.append(name, el('span', 'sig-meta', copy().pageSpan(part.start, part.end, part.end - part.start + 1)));
   body.append(file, line);
   row.append(box, el('span', 'sig-index', String(part.ordinal + 1).padStart(2, '0')), body);
   return row;
