@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { outlineForPart, planBookmarkSplits } from '../src/lib/bookmarks';
+import {
+  buildToc,
+  collectParentIds,
+  defaultExpandedIds,
+  outlineForPart,
+  planBookmarkSplits,
+  visibleTocRows,
+} from '../src/lib/bookmarks';
 import { outputFileNames, sanitizeFilename } from '../src/lib/filenames';
 import type { FlatBookmark } from '../src/lib/types';
 
@@ -98,6 +105,57 @@ describe('outlineForPart', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('buildToc', () => {
+  it('nests bookmarks and keeps each level’s split span', () => {
+    const toc = buildToc(nested, 12);
+    expect(toc.map((node) => [node.title, node.start, node.end])).toEqual([
+      ['1장', 1, 5],
+      ['2장', 6, 12],
+    ]);
+    expect(toc[0].children.map((node) => [node.title, node.start, node.end])).toEqual([
+      ['1.1', 1, 3],
+      ['1.2', 4, 5],
+    ]);
+    expect(toc[1].children[0].children[0]).toMatchObject({ title: '2.1.1', start: 7, end: 12 });
+  });
+
+  it('collapses a long outline to the cut and can filter without renumbering files', () => {
+    const flat: FlatBookmark[] = [];
+    for (let chapter = 0; chapter < 40; chapter += 1) {
+      flat.push({ level: 1, title: `장 ${chapter}`, page: chapter * 10 + 1 });
+      for (let section = 0; section < 8; section += 1) {
+        flat.push({ level: 2, title: `절 ${chapter}.${section}`, page: chapter * 10 + 1 + section });
+      }
+    }
+    const toc = buildToc(flat, 400);
+    const ordinals = new Map(planBookmarkSplits(flat, 1, 400).map((part) => [part.flatIndex, part.ordinal]));
+    const closed = visibleTocRows(toc, 1, ordinals, new Set(defaultExpandedIds(toc, 1, flat.length)), '');
+    expect(closed).toHaveLength(40);
+    expect(closed.every((row) => row.role === 'file' && row.depth === 0)).toBe(true);
+
+    const found = visibleTocRows(toc, 1, ordinals, new Set(), '절 12.3');
+    expect(found.map((row) => row.node.title)).toEqual(['장 12', '절 12.3']);
+    expect(found[0]).toMatchObject({ role: 'file', ordinal: 12, expanded: true });
+    expect(found[1]).toMatchObject({ role: 'inside', ownerOrdinal: 12, ordinal: null });
+  });
+
+  it('shows the chosen level as files and hides collapsed descendants', () => {
+    const toc = buildToc(nested, 12);
+    const ordinals = new Map(planBookmarkSplits(nested, 1, 12).map((part) => [part.flatIndex, part.ordinal]));
+    const collapsed = visibleTocRows(toc, 1, ordinals, new Set(), '');
+    expect(collapsed.map((row) => row.node.title)).toEqual(['1장', '2장']);
+
+    const open = visibleTocRows(toc, 1, ordinals, new Set([toc[0].flatIndex]), '');
+    expect(open.map((row) => [row.node.title, row.role, row.ordinal, row.ownerOrdinal])).toEqual([
+      ['1장', 'file', 0, 0],
+      ['1.1', 'inside', null, 0],
+      ['1.2', 'inside', null, 0],
+      ['2장', 'file', 1, 1],
+    ]);
+    expect(collectParentIds(toc).length).toBeGreaterThan(0);
   });
 });
 
