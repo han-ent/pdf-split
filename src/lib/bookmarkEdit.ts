@@ -1,5 +1,5 @@
 import { flatToTree } from './bookmarks';
-import type { FlatBookmark, OutlineNode } from './types';
+import type { FlatBookmark, OutlineDest, OutlineNode } from './types';
 
 /** One row in the bookmark editor. `level` starts at 1. */
 export interface EditMark {
@@ -7,6 +7,9 @@ export interface EditMark {
   level: number;
   title: string;
   page: number;
+  /** Destination loaded with this row. Kept only while `page` stays `sourcePage`. */
+  dest?: OutlineDest;
+  sourcePage?: number;
 }
 
 function copyMarks(marks: readonly EditMark[]): EditMark[] {
@@ -28,25 +31,48 @@ export function normalizeMarks(marks: readonly EditMark[]): EditMark[] {
 
 export function marksFromFlat(flat: readonly FlatBookmark[], idFor: (index: number) => string): EditMark[] {
   return normalizeMarks(
-    flat.map((item, index) => ({
-      id: idFor(index),
-      level: item.level,
-      title: item.title,
-      page: item.page,
-    })),
+    flat.map((item, index) => {
+      const mark: EditMark = {
+        id: idFor(index),
+        level: item.level,
+        title: item.title,
+        page: item.page,
+        sourcePage: item.page < 1 ? 1 : Math.floor(item.page),
+      };
+      if (item.dest) mark.dest = item.dest;
+      return mark;
+    }),
   );
 }
 
 export function marksToFlat(marks: readonly EditMark[]): FlatBookmark[] {
-  return marks.map((mark) => ({
-    level: mark.level,
-    title: mark.title,
-    page: mark.page,
-  }));
+  return marks.map((mark) => {
+    const item: FlatBookmark = {
+      level: mark.level,
+      title: mark.title,
+      page: mark.page,
+    };
+    if (mark.dest && mark.page === (mark.sourcePage ?? mark.page)) item.dest = mark.dest;
+    return item;
+  });
 }
 
 export function marksToOutline(marks: readonly EditMark[]): OutlineNode[] {
   return flatToTree(marksToFlat(marks));
+}
+
+/**
+ * Insertion index 0..rowCount.
+ * A pointer in the upper half of a row inserts before it; the lower half inserts after it.
+ * Above the first row is 0 and below the last row is rowCount.
+ */
+export function dropGap(pointerY: number, rows: readonly { top: number; bottom: number }[]): number {
+  if (rows.length === 0) return 0;
+  for (let index = 0; index < rows.length; index += 1) {
+    const mid = (rows[index].top + rows[index].bottom) / 2;
+    if (pointerY < mid) return index;
+  }
+  return rows.length;
 }
 
 /**
@@ -145,22 +171,36 @@ export function canMoveSibling(marks: readonly EditMark[], id: string, delta: -1
   return (delta < 0 ? previousSibling(marks, index) : nextSibling(marks, index)) >= 0;
 }
 
+function fitMovedBlock(block: EditMark[], prev: EditMark | undefined, next: EditMark | undefined): EditMark[] {
+  const oldRoot = block[0].level;
+  let root = oldRoot;
+  if (!prev) root = 1;
+  else root = Math.min(root, prev.level + 1);
+  if (next && root < next.level) {
+    const ceiling = prev ? prev.level + 1 : 1;
+    root = Math.min(next.level, ceiling);
+  }
+  const delta = root - oldRoot;
+  if (delta === 0) return block;
+  return block.map((mark) => ({ ...mark, level: Math.max(1, mark.level + delta) }));
+}
+
 /**
- * Place the row and its descendants so the block starts at `destIndex`
- * in the original list. Dropping on a descendant is ignored.
+ * Insert the row and its descendants at `gap` (0 = before the first row, length = after the last).
+ * A gap inside the moved subtree is ignored. The block keeps its shape and does not adopt the following row.
  */
-export function moveBlockTo(marks: readonly EditMark[], id: string, destIndex: number): EditMark[] {
+export function moveBlockTo(marks: readonly EditMark[], id: string, gap: number): EditMark[] {
   const from = marks.findIndex((mark) => mark.id === id);
-  if (from < 0 || destIndex < 0 || destIndex > marks.length) return copyMarks(marks);
+  if (from < 0 || gap < 0 || gap > marks.length) return copyMarks(marks);
   const end = blockEnd(marks, from);
-  if (destIndex >= from && destIndex < end) return copyMarks(marks);
-  const block = marks.slice(from, end);
-  const rest = marks.filter((_, index) => index < from || index >= end);
-  let dest = destIndex;
-  if (destIndex > from) dest = destIndex - (end - from);
+  if (gap >= from && gap <= end) return copyMarks(marks);
+  const block = marks.slice(from, end).map((mark) => ({ ...mark }));
+  const rest = marks.filter((_, index) => index < from || index >= end).map((mark) => ({ ...mark }));
+  let dest = gap > from ? gap - (end - from) : gap;
   dest = Math.max(0, Math.min(rest.length, dest));
-  rest.splice(dest, 0, ...block);
-  return normalizeMarks(rest);
+  const fitted = fitMovedBlock(block, dest > 0 ? rest[dest - 1] : undefined, dest < rest.length ? rest[dest] : undefined);
+  rest.splice(dest, 0, ...fitted);
+  return rest;
 }
 
 /** Swap a row and its descendants with the previous or next sibling block. */

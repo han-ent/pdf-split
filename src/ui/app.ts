@@ -4,24 +4,25 @@ import {
   buildToc,
   collectParentIds,
   defaultExpandedIds,
+  fileRanges,
   flatToTree,
   levelsIn,
   outlineForPart,
-  planBookmarkSplits,
-  visibleTocRows,
+  splitOutlineRows,
+  type SplitRow,
   type TocNode,
-  type TocRow,
 } from '../lib/bookmarks';
-import { outputFileNames, sanitizeFilename } from '../lib/filenames';
+import { outputFileNames, prefixWidth, sanitizeFilename } from '../lib/filenames';
+import { loadPrefixPref, savePrefixPref } from '../lib/prefixPref';
 import { errorCodeFrom, type JobErrorCode } from '../lib/errors';
 import { fileStem, formatBytes } from '../lib/format';
 import { downloadBlob, isPdf, readFile, releaseDownloads } from '../lib/files';
 import { readOutline } from '../lib/outlineRead';
-import { bookmarkBusy, installBookmarkTab, mountBookmarkPane, renderBookmarkPane } from './bookmarkPane';
+import type { BookmarkHost } from './bookmarkPane';
 import { formatPageParts, parsePageRanges, rangesEvery, type RangeErrorCode } from '../lib/pageRanges';
 import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
-import type { BookmarkPart, FlatBookmark, OutlineNode, PagePart } from '../lib/types';
+import type { FlatBookmark, OutlineNode, PagePart } from '../lib/types';
 import { AUTHOR, REPO_URL, visibleBlogUrl } from '../site';
 
 function copy(): Catalog {
@@ -76,8 +77,10 @@ let progressRatio: number | null = null;
 let loaded: LoadedPdf | null = null;
 let kind: SplitKind = 'bookmark';
 let level = 1;
-let prefix = true;
+let prefix = false;
+let prefixStart: 0 | 1 = 0;
 let selected = new Set<number>();
+let nameOverrides = new Map<number, string>();
 let everyN = 10;
 let pageInput = '';
 let pageParts: PagePart[] | null = null;
@@ -89,17 +92,39 @@ let pendingName: string | null = null;
 let tocRoots: TocNode[] = [];
 let expanded = new Set<number>();
 let treeQuery = '';
-let treeScrollTop = 0;
-let previewScrollTop = 0;
 let savedFiles = new Set<string>();
 let zipSaved = false;
 let celebrate = false;
 let focusResults = false;
-let windowLock = 0;
-
-const TOC_ROW = 72;
-const SIG_ROW = 72;
 const TAB_COUNT = 6;
+
+type BookmarkModule = typeof import('./bookmarkPane');
+let bookmarkMod: BookmarkModule | null = null;
+let bookmarkLoading = false;
+
+function bookmarkBusyNow(): boolean {
+  return bookmarkMod?.bookmarkBusy() ?? false;
+}
+
+function bookmarkHost(): BookmarkHost {
+  return {
+    render,
+    handoff: handoffBookmarks,
+    isAppBusy: () => busy,
+    tab: () => tab,
+  };
+}
+
+function loadBookmarkPane(): void {
+  if (bookmarkMod || bookmarkLoading) return;
+  bookmarkLoading = true;
+  void import('./bookmarkPane').then((mod) => {
+    bookmarkMod = mod;
+    bookmarkLoading = false;
+    mod.installBookmarkTab(bookmarkHost());
+    if (tab === 'bookmark') render();
+  });
+}
 
 let mergeItems: MergeItem[] = [];
 let mergeOutputs: OutputFile[] | null = null;
@@ -109,19 +134,11 @@ let idSeq = 0;
 
 export function startApp(mount: HTMLElement): void {
   root = mount;
-  installBookmarkTab({
-    render,
-    handoff: handoffBookmarks,
-    isAppBusy: () => busy,
-    tab: () => tab,
-  });
+  const stored = loadPrefixPref();
+  prefix = stored.on;
+  prefixStart = stored.start;
   window.addEventListener('dragover', (event) => event.preventDefault());
   window.addEventListener('drop', (event) => event.preventDefault());
-  root.addEventListener('mouseover', (event) => linkFrom(event.target));
-  root.addEventListener('focusin', (event) => linkFrom(event.target));
-  root.addEventListener('mouseout', (event) => unlinkFrom(event));
-  root.addEventListener('focusout', (event) => unlinkFrom(event));
-  root.addEventListener('click', (event) => followLink(event));
   render();
 }
 
@@ -129,14 +146,13 @@ function render(): void {
   const focus = captureFocus();
   const pageY = window.scrollY;
   const view = el('div', 'wrap');
-  const pane = tab === 'split' ? renderSplit() : tab === 'merge' ? renderMerge() : renderBookmarkPane();
+  const pane = tab === 'split' ? renderSplit() : tab === 'merge' ? renderMerge() : renderBookmarkSlot();
   view.append(renderHeader(), pane, renderFooter());
   root.replaceChildren(view);
   root.toggleAttribute('aria-busy', busy);
-  mountWindows();
   window.scrollTo(0, pageY);
   restoreFocus(focus);
-  mountBookmarkPane();
+  bookmarkMod?.mountBookmarkPane();
   if (focusResults) {
     focusResults = false;
     document.getElementById('split-results')?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
@@ -201,9 +217,20 @@ function tabButton(id: Tab, label: string, on: boolean, onClick: () => void): HT
 }
 
 function switchTab(next: Tab): void {
-  if (busy || bookmarkBusy() || tab === next) return;
+  if (busy || bookmarkBusyNow() || tab === next) return;
   tab = next;
+  if (next === 'bookmark') loadBookmarkPane();
   render();
+}
+
+function renderBookmarkSlot(): HTMLElement {
+  if (!bookmarkMod) {
+    loadBookmarkPane();
+    const stack = el('div', 'stack');
+    stack.append(el('p', 'status', copy().opening));
+    return stack;
+  }
+  return bookmarkMod.renderBookmarkPane();
 }
 
 function handoffBookmarks(file: File, pageCount: number, flat: FlatBookmark[]): void {
@@ -222,12 +249,10 @@ function adoptPdf(file: File, pageCount: number, flat: FlatBookmark[]): void {
   level = levels[0] ?? 1;
   expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
   treeQuery = '';
-  treeScrollTop = 0;
-  previewScrollTop = 0;
   savedFiles = new Set();
   zipSaved = false;
-  const plan = planBookmarkSplits(flat, level, pageCount);
-  selected = new Set(plan.map((part) => part.ordinal));
+  selected = new Set(flat.flatMap((item, index) => (item.level === level ? [index] : [])));
+  nameOverrides = new Map();
   kind = flat.length > 0 ? 'bookmark' : 'pages';
   notice = flat.length > 0 ? null : 'noBookmarks';
   pageParts = null;
@@ -280,8 +305,7 @@ function clearSplit(): void {
   tocRoots = [];
   expanded = new Set();
   treeQuery = '';
-  treeScrollTop = 0;
-  previewScrollTop = 0;
+  nameOverrides = new Map();
   savedFiles = new Set();
   zipSaved = false;
   releaseDownloads();
@@ -316,37 +340,37 @@ function segment(): HTMLElement {
   return bar;
 }
 
+function bookmarkRows(): SplitRow[] {
+  if (!loaded) return [];
+  return splitOutlineRows(loaded.flat, loaded.pageCount, selected, expanded, treeQuery);
+}
+
+function generatedNames(rows: readonly SplitRow[]): Map<number, string> {
+  const files = rows.filter((row) => row.file);
+  const names = outputFileNames(
+    files.map((row) => row.title),
+    prefix,
+    ko.fallbackTitle,
+    prefixStart,
+  );
+  return new Map(files.map((row, index) => [row.flatIndex, names[index]]));
+}
+
+function chosenFilename(flatIndex: number, generated: string): string {
+  const custom = nameOverrides.get(flatIndex)?.trim();
+  if (!custom) return generated;
+  return custom.toLowerCase().endsWith('.pdf') ? custom : `${custom}.pdf`;
+}
+
 function bookmarkBody(): HTMLElement {
   const box = el('div');
-  const flat = loaded!.flat;
-  const levels = levelsIn(flat);
-  const chips = el('div', 'level-tabs');
-  chips.setAttribute('role', 'group');
-  chips.setAttribute('aria-label', copy().modeBookmark);
-  for (const item of levels) {
-    const count = planBookmarkSplits(flat, item, loaded!.pageCount).length;
-    const chip = button(copy().level(item), 'level-tab', () => {
-      level = item;
-      const next = planBookmarkSplits(flat, level, loaded!.pageCount);
-      selected = new Set(next.map((part) => part.ordinal));
-      expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
-      treeQuery = '';
-      treeScrollTop = 0;
-      previewScrollTop = 0;
-      splitOutputs = null;
-      render();
-    });
-    chip.setAttribute('aria-pressed', item === level ? 'true' : 'false');
-    chip.setAttribute('aria-label', copy().levelTabAria(item, count));
-    chip.append(el('span', 'level-count', String(count)));
-    chips.append(chip);
-  }
-  const view = bookmarkView();
-  const plan = view?.plan ?? [];
+  const rows = bookmarkRows();
+  const names = generatedNames(rows);
   const tools = el('div', 'row tool-row');
   tools.append(
     button(copy().selectAll, 'btn ghost', () => {
-      selected = new Set(plan.map((part) => part.ordinal));
+      if (!loaded) return;
+      selected = new Set(loaded.flat.map((_, index) => index));
       splitOutputs = null;
       render();
     }),
@@ -375,72 +399,77 @@ function bookmarkBody(): HTMLElement {
   search.disabled = busy;
   search.addEventListener('input', () => {
     treeQuery = search.value;
-    treeScrollTop = 0;
     render();
   });
   const toolbar = el('div', 'toc-toolbar');
   toolbar.append(search, prefixCheck());
-
-  const stage = el('div', 'split-stage');
-  const treeCol = el('div', 'toc-column');
-  const tree = el('div', 'tree-scroll');
-  tree.id = 'bookmark-tree';
-  tree.setAttribute('role', 'tree');
-  tree.setAttribute('aria-label', copy().tocLabel);
-  const treeHeading = treeQuery.trim()
-    ? `${copy().tocLabel} · ${copy().searchCount(view?.rows.length ?? 0)}`
-    : copy().tocLabel;
-  treeCol.append(el('h2', 'pane-title', treeHeading), tree);
-
-  const sigCol = el('div', 'sig-column');
-  const head = el('div', 'sig-head');
-  const excluded = plan.length - selectedCount(plan);
-  head.append(
-    el('h2', 'pane-title', copy().previewTitle),
-    el('p', 'meta', copy().previewSummary(selectedCount(plan), excluded)),
-  );
-  const slips = el('div', 'sig-scroll');
-  slips.id = 'file-preview';
-  sigCol.append(head, slips);
-  stage.append(treeCol, sigCol);
-
-  box.append(
-    chips,
-    tools,
-    toolbar,
-    stage,
-    el('p', 'hint', copy().previewHint),
-    el('p', 'hint', copy().splitHint),
-    el('p', 'hint', copy().subNote),
-  );
+  const list = el('div', 'split-scroll');
+  list.id = 'split-list';
+  list.setAttribute('role', 'list');
+  list.setAttribute('aria-label', copy().tocLabel);
+  if (rows.length === 0) list.append(el('p', 'window-empty', treeQuery.trim() ? copy().searchEmpty : copy().noBookmarks));
+  for (const row of rows) list.append(splitFileRow(row, names.get(row.flatIndex) ?? ''));
+  const heading = treeQuery.trim() ? `${copy().tocLabel} · ${copy().searchCount(rows.length)}` : copy().tocLabel;
+  box.append(tools, toolbar, el('h2', 'pane-title', heading), list, el('p', 'hint', copy().previewHint), el('p', 'hint', copy().splitHint));
   return box;
 }
 
-function selectedCount(plan: { ordinal: number }[]): number {
-  return plan.filter((part) => selected.has(part.ordinal)).length;
+function splitFileRow(row: SplitRow, generated: string): HTMLElement {
+  const text = copy();
+  const node = el('div', `split-row${row.inside ? ' is-inside' : ''}${row.file ? '' : ' is-off'}`);
+  node.style.setProperty('--depth', String(Math.min(row.depth, 8)));
+  node.setAttribute('role', 'listitem');
+  if (row.file && row.ordinal !== null) node.style.setProperty('--tab', tabVar(row.ordinal));
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'toc-check';
+  box.checked = row.file;
+  box.disabled = busy;
+  box.setAttribute('aria-label', text.includeSection(row.title || text.fallbackTitle));
+  box.addEventListener('change', () => {
+    const next = new Set(selected);
+    if (box.checked) next.add(row.flatIndex);
+    else next.delete(row.flatIndex);
+    selected = next;
+    splitOutputs = null;
+    render();
+  });
+  const badge = el('span', 'sig-index', row.file && row.ordinal !== null ? badgeText(row.ordinal) : '');
+  if (!row.file) badge.classList.add('is-empty');
+  const title = el('span', 'toc-title', row.title || text.fallbackTitle);
+  title.title = row.title;
+  const pages = row.end - row.start + 1;
+  const range = el('span', 'toc-range', text.pageSpan(row.start, row.end, pages));
+  node.append(box, badge, title, range);
+  if (row.file) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'split-name';
+    input.id = `split-name-${row.flatIndex}`;
+    input.value = nameOverrides.get(row.flatIndex) ?? generated;
+    input.disabled = busy;
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.setAttribute('aria-label', text.fileName);
+    input.addEventListener('input', () => {
+      nameOverrides.set(row.flatIndex, input.value);
+      splitOutputs = null;
+    });
+    node.append(input);
+  } else {
+    node.append(el('div', 'toc-sub', row.inside ? text.insideFile : text.excluded));
+  }
+  return node;
 }
 
-interface BookmarkView {
-  plan: BookmarkPart[];
-  nameByOrdinal: Map<number, string>;
-  rows: TocRow[];
+function tabVar(ordinal: number): string {
+  return `var(--tab-${((ordinal % TAB_COUNT) + TAB_COUNT) % TAB_COUNT})`;
 }
 
-function bookmarkView(): BookmarkView | null {
-  if (!loaded) return null;
-  const plan = planBookmarkSplits(loaded.flat, level, loaded.pageCount);
-  const ordinalByIndex = new Map(plan.map((part) => [part.flatIndex, part.ordinal]));
-  const chosen = plan.filter((part) => selected.has(part.ordinal));
-  const names = outputFileNames(
-    chosen.map((part) => part.title),
-    prefix,
-    ko.fallbackTitle,
-  );
-  return {
-    plan,
-    nameByOrdinal: new Map(chosen.map((part, index) => [part.ordinal, names[index]])),
-    rows: visibleTocRows(tocRoots, level, ordinalByIndex, expanded, treeQuery),
-  };
+function badgeText(ordinal: number): string {
+  if (!prefix) return String(ordinal + 1);
+  const total = fileRanges(loaded?.flat ?? [], selected, loaded?.pageCount ?? 1).length;
+  return String(prefixStart + ordinal).padStart(prefixWidth(total, prefixStart), '0');
 }
 
 function pageBody(): HTMLElement {
@@ -492,7 +521,7 @@ function pagePreview(): HTMLElement {
   const titles = pageParts.map((part) => part.title.trim() || copy().partTitle(part.start, part.end));
   const chosen = pageParts.filter((_, index) => pageChecked.has(index));
   const chosenTitles = chosen.map(fileTitle);
-  const names = outputFileNames(chosenTitles, prefix, ko.fallbackTitle);
+  const names = outputFileNames(chosenTitles, prefix, ko.fallbackTitle, prefixStart);
   const nameByIndex = new Map<number, string>();
   pageParts.forEach((_, index) => {
     if (!pageChecked.has(index)) return;
@@ -554,7 +583,12 @@ function setPageParts(parts: PagePart[]): void {
   render();
 }
 
+function rememberPrefix(): void {
+  savePrefixPref({ on: prefix, start: prefixStart });
+}
+
 function prefixCheck(): HTMLElement {
+  const wrap = el('div', 'prefix-box');
   const label = el('label', 'check');
   const box = document.createElement('input');
   box.type = 'checkbox';
@@ -562,21 +596,38 @@ function prefixCheck(): HTMLElement {
   box.disabled = busy;
   box.addEventListener('change', () => {
     prefix = box.checked;
+    rememberPrefix();
     splitOutputs = null;
     render();
   });
   const text = el('span');
-  text.append(document.createTextNode(`${copy().prefix} `), el('span', 'meta', copy().prefixExample));
+  text.append(document.createTextNode(`${copy().prefix} `), el('span', 'meta', copy().prefixExample(prefixStart)));
   label.append(box, text);
-  return label;
+  wrap.append(label);
+  if (!prefix) return wrap;
+  const group = el('div', 'segment prefix-start');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', copy().prefixStartLabel);
+  group.append(prefixStartButton(0, copy().prefixFrom00), prefixStartButton(1, copy().prefixFrom01));
+  wrap.append(group);
+  return wrap;
+}
+
+function prefixStartButton(start: 0 | 1, label: string): HTMLButtonElement {
+  const node = button(label, 'prefix-start-btn', () => {
+    if (prefixStart === start) return;
+    prefixStart = start;
+    rememberPrefix();
+    splitOutputs = null;
+    render();
+  });
+  node.setAttribute('aria-pressed', prefixStart === start ? 'true' : 'false');
+  return node;
 }
 
 function splitExportCount(): number {
   if (!loaded) return 0;
-  if (kind === 'bookmark') {
-    const plan = planBookmarkSplits(loaded.flat, level, loaded.pageCount);
-    return plan.filter((part) => selected.has(part.ordinal)).length;
-  }
+  if (kind === 'bookmark') return fileRanges(loaded.flat, selected, loaded.pageCount).length;
   if (!pageParts) return 0;
   return pageParts.filter((_, index) => pageChecked.has(index)).length;
 }
@@ -666,16 +717,15 @@ async function exportSplit(): Promise<void> {
 
 function bookmarkPieces() {
   if (!loaded) return null;
-  const plan = planBookmarkSplits(loaded.flat, level, loaded.pageCount).filter((part) =>
-    selected.has(part.ordinal),
-  );
+  const plan = fileRanges(loaded.flat, selected, loaded.pageCount);
   const names = outputFileNames(
     plan.map((part) => part.title),
     prefix,
     ko.fallbackTitle,
+    prefixStart,
   );
   return plan.map((part, index) => ({
-    filename: names[index],
+    filename: chosenFilename(part.flatIndex, names[index]),
     title: part.title,
     start: part.start,
     end: part.end,
@@ -707,6 +757,7 @@ function pagePieces() {
     chosen.map((part) => part.title.trim() || ko.partTitle(part.start, part.end)),
     prefix,
     ko.fallbackTitle,
+    prefixStart,
   );
   return chosen.map((part, index) => ({
     filename: names[index],
@@ -1253,310 +1304,6 @@ function footerLink(label: string, href: string, ariaLabel: string): HTMLAnchorE
   link.rel = 'noreferrer noopener';
   link.setAttribute('aria-label', ariaLabel);
   return link;
-}
-
-function mountWindows(): void {
-  const tree = document.getElementById('bookmark-tree');
-  if (tree) {
-    bindScroller(
-      tree,
-      () => treeScrollTop,
-      (value) => {
-        treeScrollTop = value;
-      },
-      () => paintTree(tree),
-    );
-  }
-  const preview = document.getElementById('file-preview');
-  if (preview) {
-    bindScroller(
-      preview,
-      () => previewScrollTop,
-      (value) => {
-        previewScrollTop = value;
-      },
-      () => paintPreview(preview),
-    );
-  }
-}
-
-function bindScroller(
-  scroller: HTMLElement,
-  getTop: () => number,
-  setTop: (value: number) => void,
-  paint: () => void,
-): void {
-  scroller.addEventListener(
-    'scroll',
-    () => {
-      if (windowLock > 0) return;
-      setTop(scroller.scrollTop);
-      windowLock += 1;
-      paint();
-      windowLock -= 1;
-    },
-    { passive: true },
-  );
-  windowLock += 1;
-  paint();
-  if (scroller.scrollTop !== getTop()) scroller.scrollTop = getTop();
-  windowLock -= 1;
-}
-
-function paintWindow(
-  scroller: HTMLElement,
-  count: number,
-  rowHeight: number,
-  scrollTop: number,
-  renderRow: (index: number) => HTMLElement,
-  empty: () => HTMLElement,
-): void {
-  if (count === 0) {
-    const canvas = el('div', 'window-canvas');
-    canvas.append(empty());
-    scroller.replaceChildren(canvas);
-    return;
-  }
-  const viewH = scroller.clientHeight || rowHeight * 6;
-  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 6);
-  const end = Math.min(count, Math.ceil((scrollTop + viewH) / rowHeight) + 6);
-  const canvas = el('div', 'window-canvas');
-  canvas.style.height = `${count * rowHeight}px`;
-  const slice = el('div', 'window-slice');
-  slice.style.transform = `translateY(${start * rowHeight}px)`;
-  for (let index = start; index < end; index += 1) slice.append(renderRow(index));
-  canvas.append(slice);
-  scroller.replaceChildren(canvas);
-}
-
-function paintTree(scroller: HTMLElement): void {
-  const view = bookmarkView();
-  const rows = view?.rows ?? [];
-  const names = view?.nameByOrdinal ?? new Map<number, string>();
-  paintWindow(
-    scroller,
-    rows.length,
-    TOC_ROW,
-    treeScrollTop,
-    (index) => tocRow(rows[index], index, rows.length, names),
-    () => el('p', 'window-empty', treeQuery.trim() ? copy().searchEmpty : copy().noBookmarks),
-  );
-}
-
-function paintPreview(scroller: HTMLElement): void {
-  const view = bookmarkView();
-  const plan = view?.plan ?? [];
-  const names = view?.nameByOrdinal ?? new Map<number, string>();
-  paintWindow(
-    scroller,
-    plan.length,
-    SIG_ROW,
-    previewScrollTop,
-    (index) => sigRow(plan[index], names),
-    () => el('p', 'window-empty', copy().previewEmpty),
-  );
-}
-
-function tocRow(row: TocRow, index: number, setSize: number, names: Map<number, string>): HTMLElement {
-  const title = row.node.title || copy().fallbackTitle;
-  const node = el('div', `toc-row role-${row.role}`);
-  node.style.height = `${TOC_ROW}px`;
-  node.style.setProperty('--depth', String(Math.min(row.depth, 7)));
-  node.setAttribute('role', 'treeitem');
-  node.setAttribute('aria-level', String(row.depth + 1));
-  node.setAttribute('aria-posinset', String(index + 1));
-  node.setAttribute('aria-setsize', String(setSize));
-  if (row.node.children.length > 0) node.setAttribute('aria-expanded', row.expanded ? 'true' : 'false');
-  if (row.ownerOrdinal !== null) {
-    node.dataset.ordinal = String(row.ownerOrdinal);
-    node.style.setProperty('--tab', tabVar(row.ownerOrdinal));
-  }
-  if (row.role === 'file' && row.ordinal !== null && !selected.has(row.ordinal)) node.classList.add('is-off');
-
-  if (row.node.children.length > 0) {
-    const twist = document.createElement('button');
-    twist.type = 'button';
-    twist.className = 'twisty';
-    twist.setAttribute('aria-expanded', row.expanded ? 'true' : 'false');
-    twist.setAttribute('aria-label', row.expanded ? copy().collapseSection(title) : copy().expandSection(title));
-    twist.append(chevron());
-    twist.addEventListener('click', () => toggleExpanded(row.node.flatIndex));
-    node.append(twist);
-  } else {
-    node.append(el('span', 'twisty twisty-spacer'));
-  }
-
-  if (row.role === 'file' && row.ordinal !== null) {
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.className = 'toc-check';
-    box.checked = selected.has(row.ordinal);
-    box.disabled = busy;
-    box.setAttribute('aria-label', copy().includeSection(title));
-    const ordinal = row.ordinal;
-    box.addEventListener('change', () => toggleSelected(ordinal, box.checked));
-    node.append(box);
-  }
-
-  const main = el('div', 'toc-main');
-  const line = el('div', 'toc-line');
-  const label = el('span', 'toc-title', title);
-  label.title = title;
-  const pages = row.node.end - row.node.start + 1;
-  line.append(label, el('span', 'toc-dots'), el('span', 'toc-range', copy().pageSpan(row.node.start, row.node.end, pages)));
-  const sub = el('div', 'toc-sub', tocSubtext(row, names));
-  sub.title = sub.textContent ?? '';
-  main.append(line, sub);
-  node.append(main);
-  return node;
-}
-
-function tocSubtext(row: TocRow, names: Map<number, string>): string {
-  if (row.role === 'file' && row.ordinal !== null) {
-    if (!selected.has(row.ordinal)) return copy().excluded;
-    return names.get(row.ordinal) ?? '';
-  }
-  if (!row.expanded && row.node.children.length > 0) return copy().childCount(row.node.children.length);
-  if (row.role === 'inside' || row.role === 'orphan') return copy().insideFile;
-  if (row.node.children.length > 0) return copy().childCount(row.node.children.length);
-  return '';
-}
-
-function sigRow(part: BookmarkPart, names: Map<number, string>): HTMLElement {
-  const on = selected.has(part.ordinal);
-  const title = part.title || copy().fallbackTitle;
-  const row = el('article', `sig${on ? '' : ' is-off'}`);
-  row.dataset.ordinal = String(part.ordinal);
-  row.style.height = `${SIG_ROW}px`;
-  row.style.setProperty('--tab', tabVar(part.ordinal));
-  const box = document.createElement('input');
-  box.type = 'checkbox';
-  box.className = 'toc-check';
-  box.checked = on;
-  box.disabled = busy;
-  box.setAttribute('aria-label', copy().includeSection(title));
-  box.addEventListener('change', () => toggleSelected(part.ordinal, box.checked));
-  const body = el('div', 'sig-body');
-  const file = el('div', 'sig-file', on ? (names.get(part.ordinal) ?? '') : copy().excluded);
-  file.title = file.textContent ?? '';
-  const line = el('div', 'sig-line');
-  const name = el('span', 'sig-title', title);
-  name.title = title;
-  line.append(name, el('span', 'sig-meta', copy().pageSpan(part.start, part.end, part.end - part.start + 1)));
-  body.append(file, line);
-  row.append(box, el('span', 'sig-index', String(part.ordinal + 1).padStart(2, '0')), body);
-  return row;
-}
-
-function toggleSelected(ordinal: number, on: boolean): void {
-  const next = new Set(selected);
-  if (on) next.add(ordinal);
-  else next.delete(ordinal);
-  selected = next;
-  splitOutputs = null;
-  render();
-}
-
-function toggleExpanded(flatIndex: number): void {
-  const next = new Set(expanded);
-  if (next.has(flatIndex)) next.delete(flatIndex);
-  else next.add(flatIndex);
-  expanded = next;
-  render();
-}
-
-function tabVar(ordinal: number): string {
-  return `var(--tab-${((ordinal % TAB_COUNT) + TAB_COUNT) % TAB_COUNT})`;
-}
-
-function chevron(): SVGElement {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 12 12');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', 'M4 2.2 8.2 6 4 9.8');
-  path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '1.6');
-  path.setAttribute('stroke-linecap', 'round');
-  path.setAttribute('stroke-linejoin', 'round');
-  svg.append(path);
-  return svg;
-}
-
-function ancestorIds(nodes: readonly TocNode[], flatIndex: number, trail: number[] = []): number[] | null {
-  for (const node of nodes) {
-    if (node.flatIndex === flatIndex) return trail;
-    const found = ancestorIds(node.children, flatIndex, [...trail, node.flatIndex]);
-    if (found) return found;
-  }
-  return null;
-}
-
-function revealOrdinal(ordinal: number): void {
-  const view = bookmarkView();
-  if (!view) return;
-  let rows = view.rows;
-  let index = rows.findIndex((row) => row.role === 'file' && row.ordinal === ordinal);
-  if (index < 0) {
-    const part = view.plan.find((item) => item.ordinal === ordinal);
-    if (!part) return;
-    expanded = new Set([...expanded, ...(ancestorIds(tocRoots, part.flatIndex) ?? [])]);
-    rows = bookmarkView()?.rows ?? [];
-    index = rows.findIndex((row) => row.role === 'file' && row.ordinal === ordinal);
-    if (index < 0) return;
-    treeScrollTop = Math.max(0, index * TOC_ROW - TOC_ROW);
-    render();
-    return;
-  }
-  treeScrollTop = Math.max(0, index * TOC_ROW - TOC_ROW);
-  const tree = document.getElementById('bookmark-tree');
-  if (tree) tree.scrollTop = treeScrollTop;
-}
-
-function revealSlip(ordinal: number): void {
-  const view = bookmarkView();
-  if (!view) return;
-  const index = view.plan.findIndex((part) => part.ordinal === ordinal);
-  if (index < 0) return;
-  previewScrollTop = index * SIG_ROW;
-  const scroller = document.getElementById('file-preview');
-  if (scroller) scroller.scrollTop = previewScrollTop;
-}
-
-function ordinalOf(target: EventTarget | null): string | null {
-  if (!(target instanceof Element)) return null;
-  return target.closest<HTMLElement>('[data-ordinal]')?.dataset.ordinal ?? null;
-}
-
-function linkFrom(target: EventTarget | null): void {
-  setLinked(ordinalOf(target));
-}
-
-function unlinkFrom(event: Event): void {
-  const current = ordinalOf(event.target);
-  if (!current) return;
-  const related = 'relatedTarget' in event ? (event.relatedTarget as EventTarget | null) : null;
-  if (ordinalOf(related) === current) return;
-  setLinked(null);
-}
-
-function setLinked(ordinal: string | null): void {
-  for (const node of root.querySelectorAll<HTMLElement>('[data-ordinal]')) {
-    node.classList.toggle('is-linked', ordinal !== null && node.dataset.ordinal === ordinal);
-  }
-}
-
-function followLink(event: Event): void {
-  if (!(event.target instanceof Element)) return;
-  if (event.target.closest('input, button, a, label')) return;
-  const sig = event.target.closest<HTMLElement>('#file-preview .sig[data-ordinal]');
-  if (sig?.dataset.ordinal) {
-    revealOrdinal(Number(sig.dataset.ordinal));
-    return;
-  }
-  const row = event.target.closest<HTMLElement>('.toc-row[data-ordinal]');
-  if (row?.dataset.ordinal) revealSlip(Number(row.dataset.ordinal));
 }
 
 function captureFocus(): { id: string; start: number | null; end: number | null } | null {

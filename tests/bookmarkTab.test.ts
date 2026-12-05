@@ -11,6 +11,14 @@ function mount(): void {
   startApp(document.getElementById('app')!);
 }
 
+async function waitForText(text: string): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (document.body.textContent?.includes(text)) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`missing ${text}`);
+}
+
 function tab(id: string): HTMLButtonElement {
   const node = document.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`);
   if (!node) throw new Error(`missing tab ${id}`);
@@ -24,7 +32,7 @@ describe('bookmark tab', () => {
     window.history.replaceState(null, '', '/pdf-split/');
   });
 
-  it('keeps split as the default and translates the bookmark tab', () => {
+  it('keeps split as the default and translates the bookmark tab', async () => {
     mount();
     expect(document.body.textContent).toContain(ko.dropSplit);
     expect(document.body.textContent).toContain(ko.tabBookmark);
@@ -32,7 +40,7 @@ describe('bookmark tab', () => {
 
     tab('bookmark').click();
     expect(tab('bookmark').getAttribute('aria-selected')).toBe('true');
-    expect(document.body.textContent).toContain(ko.dropBookmark);
+    await waitForText(ko.dropBookmark);
     expect(document.body.textContent).not.toContain(ko.dropSplit);
 
     document.querySelector<HTMLButtonElement>('.lang-switch [data-lang="en"]')!.click();

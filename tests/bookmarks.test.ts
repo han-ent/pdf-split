@@ -7,7 +7,9 @@ import {
   planBookmarkSplits,
   visibleTocRows,
 } from '../src/lib/bookmarks';
-import { outputFileNames, sanitizeFilename } from '../src/lib/filenames';
+import { outputFileNames, prefixWidth, sanitizeFilename } from '../src/lib/filenames';
+import { readPrefixPref } from '../src/lib/prefixPref';
+import { fileRanges, sectionSpan, splitOutlineRows } from '../src/lib/bookmarks';
 import type { FlatBookmark } from '../src/lib/types';
 
 const nested: FlatBookmark[] = [
@@ -159,6 +161,41 @@ describe('buildToc', () => {
   });
 });
 
+describe('filename prefix preference', () => {
+  it('stays off and starts at 00 until the user stores a choice', () => {
+    expect(readPrefixPref(null, null)).toEqual({ on: false, start: 0 });
+    expect(readPrefixPref('0', '0')).toEqual({ on: false, start: 0 });
+    expect(readPrefixPref('1', '1')).toEqual({ on: true, start: 1 });
+    expect(readPrefixPref('yes', '2')).toEqual({ on: false, start: 0 });
+  });
+});
+
+describe('section spans and checked files', () => {
+  const lecture: FlatBookmark[] = [
+    { level: 1, title: '서론', page: 1 },
+    { level: 2, title: '기존 2.1', page: 5 },
+    { level: 1, title: '본론', page: 10 },
+  ];
+
+  it('closes a child at the next chapter instead of the document end', () => {
+    expect(sectionSpan(lecture, 1, 20)).toEqual({ start: 5, end: 9 });
+    expect(sectionSpan(lecture, 0, 20)).toEqual({ start: 1, end: 9 });
+    expect(sectionSpan(lecture, 2, 20)).toEqual({ start: 10, end: 20 });
+  });
+
+  it('shrinks the parent file when a child is also an output file', () => {
+    const both = fileRanges(lecture, new Set([0, 1]), 20);
+    expect(both.map((part) => [part.title, part.start, part.end])).toEqual([
+      ['서론', 1, 4],
+      ['기존 2.1', 5, 9],
+    ]);
+    const parentOnly = splitOutlineRows(lecture, 20, new Set([0, 2]), new Set([0]), '');
+    const child = parentOnly.find((row) => row.title === '기존 2.1');
+    expect(child).toMatchObject({ file: false, inside: true, start: 5, end: 9 });
+    expect(parentOnly.find((row) => row.title === '서론')).toMatchObject({ file: true, start: 1, end: 9 });
+  });
+});
+
 describe('sanitizeFilename', () => {
   it('replaces illegal characters and trims dots', () => {
     expect(sanitizeFilename('a/b:c*?.pdf')).toBe('a_b_c__.pdf');
@@ -170,7 +207,15 @@ describe('sanitizeFilename', () => {
   });
 
   it('numbers files and avoids collisions the way the desktop app does', () => {
-    expect(outputFileNames(['극한', '미분'], true)).toEqual(['001_극한.pdf', '002_미분.pdf']);
+    expect(outputFileNames(['극한', '미분'], true)).toEqual(['00_극한.pdf', '01_미분.pdf']);
+    expect(outputFileNames(['극한', '미분'], true, 'untitled', 1)).toEqual(['01_극한.pdf', '02_미분.pdf']);
+    expect(prefixWidth(100, 0)).toBe(2);
+    expect(prefixWidth(101, 0)).toBe(3);
+    expect(prefixWidth(100, 1)).toBe(3);
+    expect(outputFileNames(['A', 'B'], true, 'untitled', 0)[0]).toBe('00_A.pdf');
+    const many = Array.from({ length: 101 }, (_, index) => `t${index}`);
+    expect(outputFileNames(many, true)[0]).toBe('000_t0.pdf');
+    expect(outputFileNames(many, true)[100]).toBe('100_t100.pdf');
     expect(outputFileNames(['foo/bar', 'foo\\bar'], false)).toEqual(['foo_bar.pdf', 'foo_bar_2.pdf']);
     expect(outputFileNames(['A', 'A', 'A'], false)).toEqual(['A.pdf', 'A_2.pdf', 'A_2_3.pdf']);
   });

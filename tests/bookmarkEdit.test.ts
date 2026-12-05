@@ -5,6 +5,7 @@ import {
   canMoveSibling,
   canOutdent,
   deleteMark,
+  dropGap,
   indentMark,
   marksFromFlat,
   marksToFlat,
@@ -109,6 +110,54 @@ describe('bookmark editor', () => {
     expect(moveBlockTo(marks, 'a', 1).map((mark) => mark.id)).toEqual(['a', 'b', 'c']);
   });
 
+  it('drops before a row on its upper half and after it on its lower half', () => {
+    const marks = ['A', 'B', 'C', 'D', 'E'].map((title, index) => row(title, 1, title, index + 1));
+    const rows = [0, 1, 2, 3, 4].map((index) => ({ top: index * 40, bottom: index * 40 + 40 }));
+    const beforeC = dropGap(90, rows);
+    const afterC = dropGap(110, rows);
+    expect(beforeC).toBe(2);
+    expect(afterC).toBe(3);
+    expect(moveBlockTo(marks, 'E', beforeC).map((mark) => mark.id)).toEqual(['A', 'B', 'E', 'C', 'D']);
+    expect(moveBlockTo(marks, 'A', afterC).map((mark) => mark.id)).toEqual(['B', 'C', 'A', 'D', 'E']);
+    expect(dropGap(-20, rows)).toBe(0);
+    expect(dropGap(rows[4].bottom + 30, rows)).toBe(5);
+    expect(moveBlockTo(marks, 'E', 0).map((mark) => mark.id)).toEqual(['E', 'A', 'B', 'C', 'D']);
+    expect(moveBlockTo(marks, 'A', 5).map((mark) => mark.id)).toEqual(['B', 'C', 'D', 'E', 'A']);
+  });
+
+  it('does not make the following child belong to a row dropped above a section', () => {
+    const marks = [
+      row('intro', 1, '서론', 1),
+      row('old', 2, '기존 2.1', 2),
+      row('end', 1, '결론', 8),
+    ];
+    const above = moveBlockTo(marks, 'end', 0);
+    expect(above.map((mark) => [mark.title, mark.level])).toEqual([
+      ['결론', 1],
+      ['서론', 1],
+      ['기존 2.1', 2],
+    ]);
+    expect(marksToOutline(above)).toEqual([
+      { title: '결론', page: 8, children: [] },
+      { title: '서론', page: 1, children: [{ title: '기존 2.1', page: 2, children: [] }] },
+    ]);
+    const between = moveBlockTo(marks, 'end', 1);
+    expect(between.map((mark) => [mark.title, mark.level])).toEqual([
+      ['서론', 1],
+      ['결론', 2],
+      ['기존 2.1', 2],
+    ]);
+  });
+
+  it('keeps an XYZ destination until the page changes', () => {
+    const loaded = marksFromFlat(
+      [{ level: 1, title: '강의', page: 2, dest: { name: 'XYZ', args: [72, 700, null] } }],
+      () => 'a',
+    );
+    expect(marksToOutline(loaded)[0].dest).toEqual({ name: 'XYZ', args: [72, 700, null] });
+    expect(marksToOutline([{ ...loaded[0], page: 4 }])[0].dest).toBeUndefined();
+  });
+
   it('round-trips nested marks through the outline tree', () => {
     const marks = [
       row('a', 1, '강의', 1),
@@ -116,7 +165,9 @@ describe('bookmark editor', () => {
       row('c', 3, '보충', 2),
       row('d', 1, '2장', 4),
     ];
-    expect(marksFromFlat(marksToFlat(marks), (index) => marks[index].id)).toEqual(marks);
+    expect(marksFromFlat(marksToFlat(marks), (index) => marks[index].id)).toEqual(
+      marks.map((mark) => ({ ...mark, sourcePage: mark.page })),
+    );
     expect(marksToOutline(marks)).toEqual([
       {
         title: '강의',

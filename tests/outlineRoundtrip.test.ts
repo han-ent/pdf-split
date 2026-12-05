@@ -124,6 +124,39 @@ function walk(doc: PDFDocument, parentRef: PDFObject, parent: PDFDict, nodes: re
   expect(parent.get(PDFName.of('Last'))?.toString()).toBe(seen[seen.length - 1].toString());
 }
 
+describe('outline destinations', () => {
+  it('keeps an unchanged XYZ destination and falls back to Fit when the page changes', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([240, 320]);
+    doc.addPage([240, 320]);
+    const { writeOutline } = await import('../src/lib/outlineWrite');
+    await writeOutline(doc, [
+      { title: '강의', page: 2, dest: { name: 'XYZ', args: [36, 280, null] }, children: [] },
+    ]);
+    const original = await doc.save();
+    const read = await readOutline(original);
+    expect(read.flat[0]).toMatchObject({
+      title: '강의',
+      page: 2,
+      dest: { name: 'XYZ', args: [36, 280, null] },
+    });
+    const saved = await saveWithOutline(original, [
+      { title: '강의', page: 2, dest: read.flat[0].dest, children: [] },
+    ]);
+    const again = await PDFDocument.load(saved);
+    const outlines = again.catalog.lookup(PDFName.of('Outlines'), PDFDict);
+    const item = again.context.lookup(outlines.get(PDFName.of('First'))) as PDFDict;
+    const dest = item.lookup(PDFName.of('Dest'), PDFArray);
+    expect(dest.get(1).toString()).toBe('/XYZ');
+    expect(dest.get(0).toString()).toBe(again.getPage(1).ref.toString());
+    const moved = await saveWithOutline(original, [{ title: '강의', page: 1, children: [] }]);
+    const movedDoc = await PDFDocument.load(moved);
+    const movedOutline = movedDoc.catalog.lookup(PDFName.of('Outlines'), PDFDict);
+    const movedItem = movedDoc.context.lookup(movedOutline.get(PDFName.of('First'))) as PDFDict;
+    expect(movedItem.lookup(PDFName.of('Dest'), PDFArray).get(1).toString()).toBe('/Fit');
+  });
+});
+
 describe('outline write and read', () => {
   it('round-trips Korean titles, nesting, and a reorder without changing page content', async () => {
     const original = await makePages(6, [{ title: '오래됨', page: 1, children: [] }]);

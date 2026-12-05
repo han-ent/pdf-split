@@ -14,36 +14,17 @@ import {
   outdentMark,
   pageHasMark,
   renameMark,
+  dropGap,
   type EditMark,
 } from '../lib/bookmarkEdit';
 import { errorCodeFrom, type JobErrorCode } from '../lib/errors';
 import { fileStem, formatBytes } from '../lib/format';
 import { downloadBlob, isPdf, readFile } from '../lib/files';
 import { sanitizeFilename } from '../lib/filenames';
-import { readOutline } from '../lib/outlineRead';
+import { openPdf, type PdfjsDoc } from '../lib/outlineRead';
+import { loadPdfjs } from '../lib/pdfjsClient';
 import { saveWithOutline } from '../lib/saveOutline';
 import type { FlatBookmark } from '../lib/types';
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-
-interface PdfViewport {
-  width: number;
-  height: number;
-}
-
-interface PdfPage {
-  getViewport(params: { scale: number }): PdfViewport;
-  render(params: { canvasContext: CanvasRenderingContext2D; viewport: PdfViewport }): { promise: Promise<void> };
-}
-
-interface PdfPreviewDoc {
-  numPages: number;
-  getPage(pageNumber: number): Promise<PdfPage>;
-  destroy(): Promise<void>;
-}
-
-const pdfjsApi = pdfjs as unknown as {
-  getDocument(src: Record<string, unknown>): { promise: Promise<PdfPreviewDoc> };
-};
 
 export interface BookmarkHost {
   render(): void;
@@ -62,7 +43,7 @@ let installed = false;
 let busy = false;
 let file: File | null = null;
 let bytes: Uint8Array | null = null;
-let preview: PdfPreviewDoc | null = null;
+let preview: PdfjsDoc | null = null;
 let pageCount = 0;
 let currentPage = 1;
 let marks: EditMark[] = [];
@@ -267,14 +248,21 @@ async function openFiles(files: File[]): Promise<void> {
     });
     if (generation !== openGeneration) return;
     showStatus(() => copy().opening, 0.9);
-    const opened = await readOutline(data);
-    if (generation !== openGeneration) return;
+    const opened = await openPdf(data);
+    if (generation !== openGeneration) {
+      await opened.doc.destroy();
+      return;
+    }
     if (opened.pageCount < 1) {
+      await opened.doc.destroy();
       error = 'empty';
       return;
     }
     await closePreview();
-    if (generation !== openGeneration) return;
+    if (generation !== openGeneration) {
+      await opened.doc.destroy();
+      return;
+    }
     file = picked;
     bytes = data;
     pageCount = opened.pageCount;
@@ -283,12 +271,7 @@ async function openFiles(files: File[]): Promise<void> {
     activeId = marks[0]?.id ?? null;
     saved = false;
     resetCaches();
-    try {
-      preview = await loadPreview(data);
-    } catch (err) {
-      console.error(err);
-      error = 'process';
-    }
+    preview = opened.doc;
   } catch (err) {
     console.error(err);
     if (generation !== openGeneration) return;
@@ -354,18 +337,6 @@ async function savePdf(): Promise<void> {
 function splitNow(): void {
   if (!file || busy || host?.isAppBusy()) return;
   host?.handoff(file, pageCount, marksToFlat(titledMarks()));
-}
-
-function loadPreview(data: Uint8Array): Promise<PdfPreviewDoc> {
-  return pdfjsApi.getDocument({
-    data: data.slice(),
-    isEvalSupported: false,
-    disableRange: true,
-    disableStream: true,
-    disableAutoFetch: true,
-    useSystemFonts: true,
-    verbosity: 0,
-  }).promise;
 }
 
 function rememberPreview(page: number, url: string): void {
@@ -719,8 +690,30 @@ function dropZone(): HTMLElement {
 }
 
 function bindListDrag(list: HTMLElement): void {
-  let drag: { id: string; from: number; over: number; pointerId: number; startY: number; moved: boolean } | null = null;
+  let drag: { id: string; pointerId: number; startY: number; moved: boolean; gap: number } | null = null;
   const rows = () => [...list.querySelectorAll<HTMLElement>('.bm-item')];
+  const line = () => {
+    let node = list.querySelector<HTMLElement>('.bm-drop-line');
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'bm-drop-line';
+      list.append(node);
+    }
+    return node;
+  };
+  const placeLine = (gap: number) => {
+    const items = rows();
+    const marker = line();
+    if (items.length === 0) {
+      marker.hidden = true;
+      return;
+    }
+    marker.hidden = false;
+    const top = gap <= 0 ? items[0].offsetTop : gap >= items.length
+      ? items[items.length - 1].offsetTop + items[items.length - 1].offsetHeight
+      : items[gap].offsetTop;
+    marker.style.top = `${Math.max(0, top - 2)}px`;
+  };
   list.addEventListener('pointerdown', (event) => {
     if (busy || event.button !== 0) return;
     if (!(event.target instanceof Element)) return;
@@ -730,47 +723,48 @@ function bindListDrag(list: HTMLElement): void {
     if (!(row instanceof HTMLElement) || !row.dataset.id) return;
     drag = {
       id: row.dataset.id,
-      from: Number(row.dataset.index),
-      over: Number(row.dataset.index),
       pointerId: event.pointerId,
       startY: event.clientY,
       moved: false,
+      gap: Number(row.dataset.index),
     };
     row.classList.add('is-dragging');
+    list.classList.add('is-sorting');
     if (handle instanceof HTMLElement) handle.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
   list.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     if (Math.abs(event.clientY - drag.startY) > 4) drag.moved = true;
-    let over = drag.from;
-    for (const row of rows()) {
+    const boxes = rows().map((row) => {
       const box = row.getBoundingClientRect();
-      if (event.clientY > box.top + box.height / 2) over = Number(row.dataset.index);
-    }
-    drag.over = over;
-    for (const row of rows()) {
-      const index = Number(row.dataset.index);
-      row.classList.toggle('is-drop', drag.moved && index === over && index !== drag.from);
-      if (index === drag.from) row.style.transform = drag.moved ? `translateY(${event.clientY - drag.startY}px)` : '';
-    }
+      return { top: box.top, bottom: box.bottom };
+    });
+    drag.gap = dropGap(event.clientY, boxes);
+    if (drag.moved) placeLine(drag.gap);
+    const current = rows().find((row) => row.dataset.id === drag?.id);
+    if (current) current.style.transform = drag.moved ? `translateY(${event.clientY - drag.startY}px)` : '';
   });
   const finish = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const done = drag;
     drag = null;
-    if (done.moved && done.over !== done.from) {
-      commit(moveBlockTo(marks, done.id, done.over), done.id);
+    list.classList.remove('is-sorting');
+    list.querySelector('.bm-drop-line')?.remove();
+    if (done.moved) {
+      commit(moveBlockTo(marks, done.id, done.gap), done.id);
       return;
     }
     for (const row of rows()) {
       row.style.transform = '';
-      row.classList.remove('is-dragging', 'is-drop');
+      row.classList.remove('is-dragging');
     }
   };
   list.addEventListener('pointerup', finish);
   list.addEventListener('pointercancel', finish);
 }
+
+void loadPdfjs();
 
 function revealCurrent(): void {
   const strip = document.getElementById('bm-thumbs');
