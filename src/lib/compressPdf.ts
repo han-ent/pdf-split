@@ -13,6 +13,7 @@ export interface CompressResult {
   bytes: Uint8Array;
   keptOriginal: boolean;
   imagesChanged: number;
+  imagesFailed: number;
   duplicatesMerged: number;
   unusedRemoved: number;
 }
@@ -47,10 +48,10 @@ export async function compressPdf(bytes: Uint8Array, options: CompressOptions): 
   if (pageCount < 1) throw new Error('empty');
   if (options.stripMetadata) stripMetadata(doc);
   const duplicatesMerged = await dedupeImages(doc);
-  const imagesChanged =
+  const images =
     options.imageDpi && options.imageDpi > 0
       ? await downsampleImages(doc, options.imageDpi, options.jpegQuality)
-      : 0;
+      : { changed: 0, failed: 0 };
   const unusedRemoved = dropUnreferenced(doc);
   const candidate = await doc.save({ useObjectStreams: true, addDefaultPage: false });
   let safe = false;
@@ -61,7 +62,21 @@ export async function compressPdf(bytes: Uint8Array, options: CompressOptions): 
   }
   const picked = pickSmaller(original, candidate, safe);
   if (picked.keptOriginal) {
-    return { bytes: original, keptOriginal: true, imagesChanged: 0, duplicatesMerged: 0, unusedRemoved: 0 };
+    return {
+      bytes: original,
+      keptOriginal: true,
+      imagesChanged: 0,
+      imagesFailed: images.failed,
+      duplicatesMerged: 0,
+      unusedRemoved: 0,
+    };
   }
-  return { bytes: picked.bytes, keptOriginal: false, imagesChanged, duplicatesMerged, unusedRemoved };
+  return {
+    bytes: picked.bytes,
+    keptOriginal: false,
+    imagesChanged: images.changed,
+    imagesFailed: images.failed,
+    duplicatesMerged,
+    unusedRemoved,
+  };
 }

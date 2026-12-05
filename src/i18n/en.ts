@@ -206,6 +206,8 @@ export const en = {
   compressDownload: 'Save compressed PDF',
   compressWorking: 'Compressing…',
   compressImages: (images: number) => `Reduced ${count(images, 'image', 'images')}.`,
+  compressImageFail: (images: number) =>
+    `Could not reduce ${count(images, 'image', 'images')}. Those stay as they are.`,
   compressNote: 'Page count and text stay. If this does not shrink the file, you get the original back.',
   compressSuffix: '_줄임.pdf',
   redactDrop: 'Drop a PDF to edit, or choose a file',

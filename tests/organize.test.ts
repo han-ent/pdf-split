@@ -1,3 +1,4 @@
+import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument, degrees } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
@@ -6,7 +7,11 @@ import {
   rotatedAngle,
   thumbBitmapSize,
 } from '../src/lib/assemblePages';
+import { outlineFromFlat } from '../src/lib/organizeOutline';
+import { readOutline } from '../src/lib/outlineRead';
+import { writeOutline } from '../src/lib/outlineWrite';
 import { pageTexts } from '../src/lib/pdfText';
+import type { OutlineNode } from '../src/lib/types';
 
 async function labeled(labels: readonly string[], rotateFirst = 0): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -71,5 +76,66 @@ describe('assemblePages', () => {
     expect(doc.getPageCount()).toBe(3);
     const text = await pageTexts(out);
     expect(text.map((line) => line.replace(/\s+/g, ''))).toEqual(['One', 'Insert', 'Two']);
+  });
+
+  it('keeps a shared image shared, so a full save stays near the original size', async () => {
+    const canvas = createCanvas(640, 480);
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.createImageData(640, 480);
+    let state = 99;
+    for (let index = 0; index < 640 * 480; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      pixels.data[index * 4] = state & 255;
+      pixels.data[index * 4 + 1] = (state >>> 8) & 255;
+      pixels.data[index * 4 + 2] = (state >>> 16) & 255;
+      pixels.data[index * 4 + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const jpeg = canvas.toBuffer('image/jpeg', 80);
+    const doc = await PDFDocument.create();
+    const image = await doc.embedJpg(jpeg);
+    const pageCount = 16;
+    for (let index = 0; index < pageCount; index += 1) {
+      const page = doc.addPage([360, 480]);
+      page.drawText(`P${index + 1}`, { x: 24, y: 440, size: 18 });
+      page.drawImage(image, { x: 30, y: 40, width: 280, height: 210 });
+    }
+    const bytes = await doc.save();
+    const out = await assemblePages(
+      [{ id: 'main', bytes }],
+      Array.from({ length: pageCount }, (_, pageIndex) => ({ sourceId: 'main', pageIndex, quarterTurns: 0 })),
+    );
+    expect(out.length).toBeLessThanOrEqual(Math.ceil(bytes.length * 1.1));
+    expect((await PDFDocument.load(out)).getPageCount()).toBe(pageCount);
+  });
+
+  it('remaps bookmarks after reorder and delete, and promotes children of a removed page', async () => {
+    const outline: OutlineNode[] = [
+      { title: '앞', page: 1, children: [{ title: '속', page: 2, children: [] }] },
+      { title: '삭제', page: 3, children: [{ title: '남음', page: 4, children: [] }] },
+    ];
+    const doc = await PDFDocument.create();
+    for (const label of ['A', 'B', 'C', 'D']) {
+      const page = doc.addPage([300, 400]);
+      page.drawText(label, { x: 40, y: 340, size: 24 });
+    }
+    await writeOutline(doc, outline);
+    const bytes = await doc.save();
+    const tree = outlineFromFlat((await readOutline(bytes)).flat);
+    const out = await assemblePages(
+      [{ id: 'main', bytes, outline: tree }],
+      [
+        { sourceId: 'main', pageIndex: 3, quarterTurns: 0 },
+        { sourceId: 'main', pageIndex: 1, quarterTurns: 0 },
+        { sourceId: 'main', pageIndex: 0, quarterTurns: 0 },
+      ],
+    );
+    const read = await readOutline(out);
+    expect(read.pageCount).toBe(3);
+    expect(read.flat.map((item) => [item.title, item.page])).toEqual([
+      ['앞', 3],
+      ['속', 2],
+      ['남음', 1],
+    ]);
   });
 });

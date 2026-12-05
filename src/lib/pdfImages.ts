@@ -10,7 +10,7 @@ import {
   PDFStream,
   type PDFPage,
 } from 'pdf-lib';
-import { decode as decodeJpeg, encode as encodeJpeg } from 'jpeg-js';
+import { decodeJpeg, encodeJpeg } from './jpegCodec';
 
 type Mat = [number, number, number, number, number, number];
 
@@ -464,7 +464,7 @@ function samplesToRgba(samples: Uint8Array, width: number, height: number, color
   return rgba;
 }
 
-function decodeRaster(stream: PDFRawStream): { rgba: Uint8Array; width: number; height: number } | null {
+async function decodeRaster(stream: PDFRawStream): Promise<{ rgba: Uint8Array; width: number; height: number } | null | 'failed'> {
   const dict = stream.dict;
   if (dict.has(PDFName.of('ImageMask')) || dict.has(PDFName.of('SMask')) || dict.has(PDFName.of('Decode'))) return null;
   const width = dict.lookup(PDFName.of('Width'));
@@ -476,15 +476,10 @@ function decodeRaster(stream: PDFRawStream): { rgba: Uint8Array; width: number; 
   const filters = filtersOf(dict);
   if (filters.length === 1 && filters[0] === 'DCTDecode') {
     try {
-      const decoded = decodeJpeg(stream.contents, {
-        useTArray: true,
-        formatAsRGBA: true,
-        tolerantDecoding: true,
-        maxResolutionInMP: 80,
-      });
-      return { rgba: decoded.data, width: decoded.width, height: decoded.height };
-    } catch {
-      return null;
+      return await decodeJpeg(stream.contents);
+    } catch (err) {
+      console.error(err);
+      return 'failed';
     }
   }
   if (filters.length > 1) return null;
@@ -609,12 +604,21 @@ function targetPixels(displayPt: number, pixels: number, dpi: number): number {
  * Text and vector content streams are left alone. Images we cannot decode,
  * or that would not get smaller, stay as they are.
  */
-export async function downsampleImages(doc: PDFDocument, dpi: number, quality: number): Promise<number> {
+export async function downsampleImages(
+  doc: PDFDocument,
+  dpi: number,
+  quality: number,
+): Promise<{ changed: number; failed: number }> {
   const uses = collectUses(doc);
   let changed = 0;
+  let failed = 0;
   const jpegQuality = Math.max(1, Math.min(100, Math.round(quality)));
   for (const use of uses.values()) {
-    const decoded = decodeRaster(use.stream);
+    const decoded = await decodeRaster(use.stream);
+    if (decoded === 'failed') {
+      failed += 1;
+      continue;
+    }
     if (!decoded) continue;
     const nextW = targetPixels(use.displayWidth, decoded.width, dpi);
     const nextH = targetPixels(use.displayHeight, decoded.height, dpi);
@@ -626,9 +630,9 @@ export async function downsampleImages(doc: PDFDocument, dpi: number, quality: n
     if (!shrinking && !alreadyJpeg && pixels < 250_000) continue;
     try {
       const rgba = resizeRgba(decoded.rgba, decoded.width, decoded.height, nextW, nextH);
-      const encoded = encodeJpeg({ data: rgba, width: nextW, height: nextH }, jpegQuality);
-      if (encoded.data.length >= use.stream.contents.length) continue;
-      const replacement = doc.context.stream(encoded.data, {
+      const encoded = await encodeJpeg(rgba, nextW, nextH, jpegQuality);
+      if (encoded.length >= use.stream.contents.length) continue;
+      const replacement = doc.context.stream(encoded, {
         Type: 'XObject',
         Subtype: 'Image',
         Width: nextW,
@@ -639,11 +643,12 @@ export async function downsampleImages(doc: PDFDocument, dpi: number, quality: n
       });
       doc.context.assign(use.ref, replacement);
       changed += 1;
-    } catch {
-      /* Keep this image. */
+    } catch (err) {
+      console.error(err);
+      failed += 1;
     }
   }
-  return changed;
+  return { changed, failed };
 }
 
 function visitObject(object: unknown, seen: WeakSet<object>, mark: (ref: PDFRef) => void): void {

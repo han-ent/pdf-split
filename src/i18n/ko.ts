@@ -192,6 +192,7 @@ export const ko = {
   compressDownload: '줄인 PDF 저장',
   compressWorking: '줄이는 중…',
   compressImages: (count: number) => `그림을 ${count}개 줄였습니다.`,
+  compressImageFail: (count: number) => `그림 ${count}개는 줄이지 못했습니다. 그 그림은 그대로 둡니다.`,
   compressNote: '쪽 수와 글은 유지합니다. 줄어들지 않으면 원본을 그대로 돌려줍니다.',
   compressSuffix: '_줄임.pdf',
   redactDrop: '고칠 PDF를 놓거나 선택하세요',

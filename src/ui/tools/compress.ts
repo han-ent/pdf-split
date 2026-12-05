@@ -17,7 +17,7 @@ let error = '';
 let strip = false;
 let dpi: number | null = null;
 let quality = 75;
-let result: { bytes: Uint8Array; keptOriginal: boolean; imagesChanged: number } | null = null;
+let result: { bytes: Uint8Array; keptOriginal: boolean; imagesChanged: number; imagesFailed: number } | null = null;
 let api: ToolApi | null = null;
 
 function text() {
@@ -126,6 +126,7 @@ function draw(host: HTMLElement): void {
     );
     done.append(sizes);
     if (!result.keptOriginal && result.imagesChanged > 0) done.append(el('p', 'hint', copy.compressImages(result.imagesChanged)));
+    if (result.imagesFailed > 0) done.append(banner(copy.compressImageFail(result.imagesFailed), 'notice'));
     const save = button(copy.compressDownload, 'btn primary', () => {
       downloadBlob(new Blob([Uint8Array.from(result!.bytes)], { type: 'application/pdf' }), downloadName());
     });
