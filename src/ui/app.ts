@@ -24,6 +24,7 @@ import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
 import type { FlatBookmark, OutlineNode, PagePart } from '../lib/types';
 import { AUTHOR, REPO_URL, visibleBlogUrl } from '../site';
+import { isToolTab, mountToolTab, toolTabList, unmountToolTab, type ToolTabId } from './toolTabs';
 
 function copy(): Catalog {
   return catalogFor(getLang());
@@ -65,7 +66,7 @@ interface MergeItem {
   error: ItemIssue | null;
 }
 
-type Tab = 'split' | 'bookmark' | 'merge';
+type Tab = 'split' | 'bookmark' | 'merge' | ToolTabId;
 type SplitKind = 'bookmark' | 'pages';
 
 let root: HTMLElement;
@@ -146,10 +147,26 @@ function render(): void {
   const focus = captureFocus();
   const pageY = window.scrollY;
   const view = el('div', 'wrap');
-  const pane = tab === 'split' ? renderSplit() : tab === 'merge' ? renderMerge() : renderBookmarkSlot();
+  const pane =
+    tab === 'split'
+      ? renderSplit()
+      : tab === 'merge'
+        ? renderMerge()
+        : tab === 'bookmark'
+          ? renderBookmarkSlot()
+          : renderToolSlot();
   view.append(renderHeader(), pane, renderFooter());
   root.replaceChildren(view);
   root.toggleAttribute('aria-busy', busy);
+  if (isToolTab(tab)) {
+    const host = document.getElementById('tool-host');
+    if (host) {
+      host.textContent = copy().opening;
+      void mountToolTab(tab, host, { setBusy: setToolBusy });
+    }
+  } else {
+    unmountToolTab();
+  }
   window.scrollTo(0, pageY);
   restoreFocus(focus);
   bookmarkMod?.mountBookmarkPane();
@@ -206,7 +223,25 @@ function tabs(): HTMLElement {
     tabButton('bookmark', copy().tabBookmark, tab === 'bookmark', () => switchTab('bookmark')),
     tabButton('merge', copy().tabMerge, tab === 'merge', () => switchTab('merge')),
   );
+  for (const tool of toolTabList) {
+    const label =
+      tool.id === 'organize' ? copy().tabOrganize : tool.id === 'compress' ? copy().tabCompress : copy().tabRedact;
+    bar.append(tabButton(tool.id, label, tab === tool.id, () => switchTab(tool.id)));
+  }
   return bar;
+}
+
+function renderToolSlot(): HTMLElement {
+  const host = el('div', 'stack tool-host');
+  host.id = 'tool-host';
+  return host;
+}
+
+function setToolBusy(value: boolean): void {
+  busy = value;
+  root?.toggleAttribute('aria-busy', value);
+  if (!root) return;
+  for (const node of root.querySelectorAll<HTMLButtonElement>('.tabs .btn, .lang-btn')) node.disabled = value;
 }
 
 function tabButton(id: Tab, label: string, on: boolean, onClick: () => void): HTMLButtonElement {

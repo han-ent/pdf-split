@@ -25,7 +25,7 @@ labels: bug
 
 - 브라우저와 버전:
 - 운영체제:
-- 사용 위치: https://han-ent.github.io/pdf-split/ 또는 로컬 빌드
+- 사용 위치: https://han-ent.github.io/pdf-tools/ 또는 로컬 빌드
 
 ## 추가로 알려 주실 내용
 
