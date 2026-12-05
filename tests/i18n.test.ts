@@ -34,6 +34,7 @@ describe('english catalog', () => {
   it('leaves download suffixes and the footer credit in Korean', () => {
     expect(en.splitZipSuffix).toBe(ko.splitZipSuffix);
     expect(en.mergedSuffix).toBe(ko.mergedSuffix);
+    expect(en.bookmarkSuffix).toBe(ko.bookmarkSuffix);
     expect(en.footerCredit('han-ent')).toBe('원작 han-ent');
     expect(en.footerCredit('han-ent')).toBe(ko.footerCredit('han-ent'));
     expect(en.footerBlog).toBe(ko.footerBlog);
