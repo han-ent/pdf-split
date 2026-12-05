@@ -1,4 +1,4 @@
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { loadPdfjs } from './pdfjsClient';
 
 interface TextItem {
   str?: string;
@@ -15,12 +15,9 @@ interface TextDoc {
   destroy(): Promise<void>;
 }
 
-const pdfjsApi = pdfjs as unknown as {
-  getDocument(src: Record<string, unknown>): { promise: Promise<TextDoc> };
-};
-
 /** Extract each page's text with pdf.js. Used to prove pages and words survived. */
 export async function pageTexts(data: Uint8Array): Promise<string[]> {
+  const pdfjsApi = await loadPdfjs();
   const task = pdfjsApi.getDocument({
     data: data.slice(),
     isEvalSupported: false,
@@ -30,7 +27,7 @@ export async function pageTexts(data: Uint8Array): Promise<string[]> {
     useSystemFonts: true,
     verbosity: 0,
   });
-  const doc = await task.promise;
+  const doc = (await task.promise) as unknown as TextDoc;
   try {
     const texts: string[] = [];
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {

@@ -1,5 +1,4 @@
 import './tools.css';
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { catalogFor, getLang } from '../../i18n';
 import { ko } from '../../i18n/ko';
 import {
@@ -12,6 +11,7 @@ import {
 import { downloadBlob, isPdf, readFile, releaseDownloads } from '../../lib/files';
 import { sanitizeFilename } from '../../lib/filenames';
 import { fileStem, formatBytes } from '../../lib/format';
+import { loadPdfjs } from '../../lib/pdfjsClient';
 import { outlineFromFlat } from '../../lib/organizeOutline';
 import { readOutline } from '../../lib/outlineRead';
 import { pdfjsReadOptions } from '../../lib/pdfjsEnv';
@@ -44,10 +44,6 @@ interface ThumbDoc {
   getPage(n: number): Promise<ThumbPage>;
   destroy(): Promise<void>;
 }
-
-const pdfjsApi = pdfjs as unknown as {
-  getDocument(src: Record<string, unknown>): { promise: Promise<ThumbDoc> };
-};
 
 let sources: Source[] = [];
 let slots: Slot[] = [];
@@ -102,7 +98,8 @@ async function openDoc(sourceId: string): Promise<ThumbDoc> {
   if (existing) return existing;
   const source = sources.find((item) => item.id === sourceId);
   if (!source) throw new Error('missing source');
-  const pending = pdfjsApi.getDocument(pdfjsReadOptions(source.bytes)).promise;
+  const pdfjsApi = await loadPdfjs();
+  const pending = pdfjsApi.getDocument(pdfjsReadOptions(source.bytes)).promise as unknown as Promise<ThumbDoc>;
   docs.set(sourceId, pending);
   return pending;
 }

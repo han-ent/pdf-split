@@ -1,5 +1,5 @@
 import { degrees, PDFDocument, type PDFPage } from 'pdf-lib';
-import { firstOutputPage, remapOutline, type OrganizeOutline } from './organizeOutline';
+import { firstOutputPage, remapOutline } from './organizeOutline';
 import type { OutlineNode } from './types';
 import { writeOutline } from './outlineWrite';
 
@@ -7,7 +7,7 @@ export interface PageSource {
   id: string;
   bytes: Uint8Array;
   /** Outline in this source's original page numbers. */
-  outline?: OrganizeOutline[];
+  outline?: OutlineNode[];
 }
 
 /** One page in the document the user is arranging. */
@@ -44,7 +44,7 @@ export function moveItem<T>(items: readonly T[], from: number, to: number): T[] 
 }
 
 function mergedOutline(sources: readonly PageSource[], placements: readonly PagePlacement[]): OutlineNode[] {
-  const chunks: { page: number; nodes: OrganizeOutline[] }[] = [];
+  const chunks: { page: number; nodes: OutlineNode[] }[] = [];
   for (const source of sources) {
     if (!source.outline || source.outline.length === 0) continue;
     const pages = firstOutputPage(placements, source.id);

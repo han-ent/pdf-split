@@ -1,11 +1,11 @@
 import './tools.css';
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
 import { catalogFor, getLang } from '../../i18n';
 import { ko } from '../../i18n/ko';
 import { downloadBlob, isPdf, readFile } from '../../lib/files';
 import { sanitizeFilename } from '../../lib/filenames';
 import { fileStem, formatBytes } from '../../lib/format';
+import { loadPdfjs } from '../../lib/pdfjsClient';
 import { pdfjsReadOptions } from '../../lib/pdfjsEnv';
 import { editPdf, PdfToolError, type PageMark, type PdfRect } from '../../lib/redactPdf';
 import { rasterizePage } from '../../lib/rasterizePage';
@@ -32,10 +32,6 @@ interface ViewDoc {
   getPage(n: number): Promise<ViewPage>;
   destroy(): Promise<void>;
 }
-
-const pdfjsApi = pdfjs as unknown as {
-  getDocument(src: Record<string, unknown>): { promise: Promise<ViewDoc> };
-};
 
 type Mode = 'redact' | 'note';
 
@@ -361,7 +357,7 @@ async function open(host: HTMLElement, files: File[]): Promise<void> {
     const data = await readFile(next, () => {});
     const opened = await PDFDocument.load(data.slice());
     if (opened.getPageCount() < 1) throw new Error('empty');
-    doc = await pdfjsApi.getDocument(pdfjsReadOptions(data)).promise;
+    doc = (await (await loadPdfjs()).getDocument(pdfjsReadOptions(data)).promise) as unknown as ViewDoc;
     file = next;
     bytes = data;
     pageIndex = 0;
@@ -412,7 +408,7 @@ async function apply(host: HTMLElement): Promise<void> {
     bytes = edited;
     marks = [];
     await doc?.destroy().catch(() => undefined);
-    doc = await pdfjsApi.getDocument(pdfjsReadOptions(edited)).promise;
+    doc = (await (await loadPdfjs()).getDocument(pdfjsReadOptions(edited)).promise) as unknown as ViewDoc;
     pageIndex = 0;
   } catch (err) {
     console.error(err);
