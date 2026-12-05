@@ -1,5 +1,7 @@
 node_modules
 dist
+public/standard_fonts/
+public/cmaps/
 .DS_Store
 *.local
 *.pdf

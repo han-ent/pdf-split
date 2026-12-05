@@ -156,13 +156,15 @@ h1 {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  max-width: 560px;
+  width: 100%;
 }
 
 .tabs .btn {
-  flex: 1;
+  flex: 1 1 8.5rem;
   border-radius: 8px 8px 3px 3px;
+  white-space: nowrap;
 }
 
 .tabs .btn[aria-selected="true"] {
@@ -790,6 +792,11 @@ h2.pane-title { font-weight: 700; }
   .action-bar { flex-direction: column; }
   .action-bar .btn { width: 100%; }
   h1 { font-size: 32px; }
+  .tabs .btn {
+    flex: 1 1 calc(50% - 8px);
+    font-size: 14px;
+    padding: 8px 6px;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
