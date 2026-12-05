@@ -1,4 +1,4 @@
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { loadPdfjs } from './pdfjsClient';
 import { pdfjsReadOptions } from './pdfjsEnv';
 
 /** Burned-in redaction is rasterized at least this sharp. */
@@ -57,10 +57,6 @@ interface RasterDoc {
   destroy(): Promise<void>;
 }
 
-const pdfjsApi = pdfjs as unknown as {
-  getDocument(src: Record<string, unknown>): { promise: Promise<RasterDoc> };
-};
-
 async function canvasJpeg(canvas: CanvasEntry['canvas']): Promise<Uint8Array> {
   if (typeof canvas.toBuffer === 'function') {
     return new Uint8Array(canvas.toBuffer('image/jpeg', 85));
@@ -78,8 +74,9 @@ async function canvasJpeg(canvas: CanvasEntry['canvas']): Promise<Uint8Array> {
  */
 export async function rasterizePage(request: RasterRequest): Promise<RasterResult> {
   const dpi = Math.max(REDACT_DPI, request.dpi);
+  const pdfjsApi = await loadPdfjs();
   const task = pdfjsApi.getDocument(pdfjsReadOptions(request.pdfBytes));
-  const doc = await task.promise;
+  const doc = (await task.promise) as unknown as RasterDoc;
   try {
     const page = await doc.getPage(request.pageIndex + 1);
     const viewport = page.getViewport({ scale: dpi / 72 });

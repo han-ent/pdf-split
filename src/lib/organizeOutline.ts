@@ -1,24 +1,18 @@
-export interface OrganizeOutline {
-  title: string;
-  /** 1-based page in the document this node was read from, then the output page after remap. */
-  page: number;
-  children: OrganizeOutline[];
-  dest?: { name: string; args: Array<number | null> };
-}
+import type { OutlineDest, OutlineNode } from './types';
 
 export interface FlatOutlineItem {
   level: number;
   title: string;
   page: number;
-  dest?: { name: string; args: Array<number | null> };
+  dest?: OutlineDest;
 }
 
 /** Rebuild a tree from a flat outline, keeping any stored destination. */
-export function outlineFromFlat(flat: readonly FlatOutlineItem[]): OrganizeOutline[] {
-  const roots: OrganizeOutline[] = [];
-  const stack: { level: number; node: OrganizeOutline }[] = [];
+export function outlineFromFlat(flat: readonly FlatOutlineItem[]): OutlineNode[] {
+  const roots: OutlineNode[] = [];
+  const stack: { level: number; node: OutlineNode }[] = [];
   for (const item of flat) {
-    const node: OrganizeOutline = {
+    const node: OutlineNode = {
       title: item.title,
       page: item.page,
       children: [],
@@ -37,10 +31,10 @@ export function outlineFromFlat(flat: readonly FlatOutlineItem[]): OrganizeOutli
  * A bookmark whose page was removed is dropped and its children move up to its parent.
  */
 export function remapOutline(
-  nodes: readonly OrganizeOutline[],
+  nodes: readonly OutlineNode[],
   pageOf: (sourcePage: number) => number | undefined,
-): OrganizeOutline[] {
-  const out: OrganizeOutline[] = [];
+): OutlineNode[] {
+  const out: OutlineNode[] = [];
   for (const node of nodes) {
     const children = remapOutline(node.children, pageOf);
     const page = pageOf(node.page);
