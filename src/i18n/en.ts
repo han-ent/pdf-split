@@ -1,8 +1,8 @@
 /**
  * English copy. Keys match `ko` via `Catalog`.
  *
- * Download suffixes (`_나누기.zip`, `_합본.pdf`, `_북마크.pdf`) and the footer credit
- * stay Korean. Saved files also keep the Korean untitled fallback and
+ * Download suffixes (`_나누기.zip`, `_합본.pdf`, `_북마크.pdf`, `_정리.pdf`, `_줄임.pdf`, `_수정.pdf`)
+ * and the footer credit stay Korean. Saved files also keep the Korean untitled fallback and
  * page-range names from `ko.ts`, even though the on-screen labels
  * (`Untitled`, `Pages 1–10`) are translated here.
  */
@@ -13,15 +13,15 @@ function count(n: number, one: string, many: string): string {
 }
 
 export const en = {
-  appTitle: 'Split PDF',
+  appTitle: 'PDF Tools',
   metaDescription:
-    'Add bookmarks to a PDF, split it by bookmarks or page ranges, or merge several PDFs. Files stay in this browser and are never uploaded.',
+    'Add bookmarks, split, merge, organize, compress, and redact PDFs in the browser. Files stay on this device and are never uploaded.',
   langGroup: 'Language',
   langKo: '한',
   langEn: 'EN',
   langKoAria: '한국어',
   langEnAria: 'English',
-  kicker: 'Bookmark outline',
+  kicker: 'Local PDF',
   tagline: 'Files never leave this browser.',
   tabSplit: 'Split',
   tabBookmark: 'Add bookmarks',
@@ -160,4 +160,80 @@ export const en = {
   footerRepoAria: 'han-ent GitHub 저장소',
   footerBlog: '블로그',
   footerBlogAria: 'han-ent 공식 블로그',
+  tabOrganize: 'Organize',
+  tabCompress: 'Compress',
+  tabRedact: 'Redact',
+  organizeDrop: 'Drop a PDF to organize, or choose a file',
+  organizeHint: 'Rotate, delete, or drag pages into order. Text and vectors are copied, not flattened.',
+  organizeRotateLeft: 'Left',
+  organizeRotateRight: 'Right',
+  organizeRotateLeftAria: (page: number) => `Rotate page ${page} left by 90 degrees`,
+  organizeRotateRightAria: (page: number) => `Rotate page ${page} right by 90 degrees`,
+  organizeDeleteAria: (page: number) => `Remove page ${page}`,
+  organizeSelectAria: (page: number) => `Select page ${page}`,
+  organizeMovePrev: 'Earlier',
+  organizeMoveNext: 'Later',
+  organizeMovePrevAria: (page: number) => `Move page ${page} earlier`,
+  organizeMoveNextAria: (page: number) => `Move page ${page} later`,
+  organizeExtract: 'Save selected pages',
+  organizeInsert: 'Insert another PDF',
+  organizeSave: 'Save organized PDF',
+  organizeEmpty: 'No pages left.',
+  organizeNeedPick: 'Select at least one page to save.',
+  organizeCount: (pages: number, selected: number) =>
+    `${count(pages, 'page', 'pages')} · ${selected} selected`,
+  organizeWorking: 'Organizing…',
+  organizeThumb: (page: number) => `Preview of page ${page}`,
+  organizeDeleteSelected: 'Remove selected',
+  organizeRotateSelectedLeft: 'Rotate selected left',
+  organizeRotateSelectedRight: 'Rotate selected right',
+  organizeInserted: (pages: number) => `Inserted ${count(pages, 'page', 'pages')}.`,
+  organizeSuffix: '_정리.pdf',
+  compressDrop: 'Drop a PDF to compress, or choose a file',
+  compressIntro: 'The first pass keeps text and vectors and only shrinks the file. Lowering image resolution is optional.',
+  compressStrip: 'Remove document info',
+  compressStripHelp: 'Clears the title, author, and creator.',
+  compressLevel: 'Images',
+  compressLossless: 'Leave images as they are',
+  compressDpi: (dpi: number) => `${dpi} DPI`,
+  compressQuality: 'JPEG quality',
+  compressRun: 'Compress',
+  compressBefore: 'Before',
+  compressAfter: 'After',
+  compressSavedPct: (pct: number) => `${pct}% smaller`,
+  compressKept: 'It did not get smaller, so the original is kept.',
+  compressDownload: 'Save compressed PDF',
+  compressWorking: 'Compressing…',
+  compressImages: (images: number) => `Reduced ${count(images, 'image', 'images')}.`,
+  compressImageFail: (images: number) =>
+    `Could not reduce ${count(images, 'image', 'images')}. Those stay as they are.`,
+  compressNote: 'Page count and text stay. If this does not shrink the file, you get the original back.',
+  compressSuffix: '_줄임.pdf',
+  redactDrop: 'Drop a PDF to edit, or choose a file',
+  redactModeRedact: 'Remove for good',
+  redactModeNote: 'Add text',
+  redactWarn:
+    'A page you remove for good is rebuilt as a 300 DPI picture. Text on that page can no longer be selected or searched.',
+  redactNoteHelp:
+    'A white box only covers what is underneath. That text can remain inside the file. Use remove-for-good to actually delete it.',
+  redactFill: 'Cover with a white box',
+  redactDraw: 'Drag on the page to draw a region.',
+  redactText: 'Text to add',
+  redactTextPlaceholder: 'Replacement text',
+  redactFontSize: 'Font size',
+  redactColor: 'Text color',
+  redactApply: 'Apply and save',
+  redactWorking: 'Applying…',
+  redactNeedBox: 'Draw a region first.',
+  redactPage: (page: number, total: number) => `${page} / ${total}`,
+  redactPrev: 'Previous',
+  redactNext: 'Next',
+  redactClearPage: 'Clear this page',
+  redactDeleteBox: 'Remove',
+  redactBox: (index: number) => `Region ${index}`,
+  redactKorean: 'Hangul loads Nanum Gothic only when you add text.',
+  redactMixed:
+    'If this page is also removed for good, the whole page becomes a picture and the text you added cannot be selected.',
+  redactSuffix: '_수정.pdf',
+  errFont: 'The Korean font could not be loaded.',
 } satisfies Catalog;

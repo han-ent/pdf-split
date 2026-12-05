@@ -11,7 +11,7 @@ function mount(): HTMLElement {
     `<meta property="og:title" content="${ko.appTitle}" />`,
     `<meta property="og:description" content="${ko.metaDescription}" />`,
     `<meta property="og:locale" content="ko_KR" />`,
-    `<meta property="og:url" content="https://han-ent.github.io/pdf-split/" />`,
+    `<meta property="og:url" content="https://han-ent.github.io/pdf-tools/" />`,
     `<meta name="twitter:title" content="${ko.appTitle}" />`,
     `<meta name="twitter:description" content="${ko.metaDescription}" />`,
   ].join('');
@@ -36,7 +36,7 @@ describe('language toggle', () => {
     localStorage.clear();
     document.documentElement.lang = 'ko';
     document.title = ko.appTitle;
-    window.history.replaceState(null, '', '/pdf-split/');
+    window.history.replaceState(null, '', '/pdf-tools/');
   });
 
   it('switches visible copy to English and remembers the choice', () => {
@@ -59,7 +59,7 @@ describe('language toggle', () => {
     expect(document.title).toBe(en.appTitle);
     expect(meta('meta[name="description"]')).toBe(en.metaDescription);
     expect(meta('meta[property="og:locale"]')).toBe('en_US');
-    expect(meta('meta[property="og:url"]')).toBe('https://han-ent.github.io/pdf-split/');
+    expect(meta('meta[property="og:url"]')).toBe('https://han-ent.github.io/pdf-tools/');
     expect(document.body.textContent).toContain(en.appTitle);
     expect(document.body.textContent).toContain(en.dropSplit);
     expect(document.body.textContent).toContain(en.tagline);
@@ -91,7 +91,7 @@ describe('language toggle', () => {
 
   it('honors ?lang=en over a stored Korean choice', () => {
     localStorage.setItem(LANG_STORAGE_KEY, 'ko');
-    window.history.replaceState(null, '', '/pdf-split/?lang=en');
+    window.history.replaceState(null, '', '/pdf-tools/?lang=en');
     const app = mount();
     initLang();
     startApp(app);
@@ -100,6 +100,6 @@ describe('language toggle', () => {
     expect(document.body.textContent).toContain(en.appTitle);
     expect(document.body.textContent).toContain(en.chooseFile);
     expect(localStorage.getItem(LANG_STORAGE_KEY)).toBe('en');
-    expect(meta('meta[property="og:url"]')).toBe('https://han-ent.github.io/pdf-split/');
+    expect(meta('meta[property="og:url"]')).toBe('https://han-ent.github.io/pdf-tools/');
   });
 });

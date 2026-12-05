@@ -1,0 +1,198 @@
+.tool-host { min-width: 0; }
+
+.tool-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.tool-bar .btn {
+  flex: 1 1 auto;
+  min-height: 40px;
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+
+.choice-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+
+.page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.page-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--sheet-2);
+}
+
+.page-card.is-dragging { opacity: 0.45; }
+.page-card.is-drop { outline: 2px solid var(--cloth); }
+
+.page-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 3 / 4;
+  background: #fff;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.page-thumb canvas {
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+}
+
+.page-meta, .page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.page-num {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-actions .btn, .icon-btn {
+  min-height: 36px;
+  padding: 4px 6px;
+  font-size: 13px;
+}
+
+.page-card .handle {
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+}
+
+.size-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 8px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-wrap {
+  margin-top: 12px;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.viewer {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  background: #fff;
+  border: 1px solid var(--rule);
+  line-height: 0;
+}
+
+.viewer canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.draw-layer {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.mark-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--cloth);
+  background: rgba(110, 36, 51, 0.28);
+}
+
+.mark-box.note {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: var(--tab-2);
+}
+
+.mark-box.draft {
+  border-style: dashed;
+}
+
+.mark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mark-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.slider-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.tool-fields {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.tool-fields input[type='text'],
+.tool-fields input[type='number'],
+.tool-fields input[type='color'] {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: #fffdf9;
+}
+
+.tool-fields input[type='color'] {
+  height: 42px;
+  padding: 4px;
+}
+
+@media (max-width: 800px) {
+  .page-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+  .tool-bar .btn { flex: 1 1 calc(50% - 8px); }
+  .tool-bar .btn.primary { flex: 1 1 100%; }
+}
