@@ -14,7 +14,7 @@ import {
   outdentMark,
   pageHasMark,
   renameMark,
-  dropGap,
+  gapFromBands,
   type EditMark,
 } from '../lib/bookmarkEdit';
 import { errorCodeFrom, type JobErrorCode } from '../lib/errors';
@@ -390,7 +390,7 @@ async function runPaint(token: number): Promise<void> {
       if (token !== pumpToken || preview !== doc) return;
       rememberPreview(page, url);
     } catch (err) {
-      console.error(err);
+      if (!renderCancelled(err)) console.error(err);
     }
   }
   const live = document.getElementById('bm-preview-img');
@@ -404,7 +404,7 @@ async function runPaint(token: number): Promise<void> {
         if (token !== pumpToken) return;
         thumbCache.set(thumb, url);
       } catch (err) {
-        console.error(err);
+        if (!renderCancelled(err)) console.error(err);
         continue;
       }
     }
@@ -563,7 +563,17 @@ function markRow(mark: EditMark, index: number): HTMLElement {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.setAttribute('aria-label', text.bmTitle);
+  let composing = false;
+  input.addEventListener('compositionstart', () => {
+    composing = true;
+  });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    marks = renameMark(marks, mark.id, input.value);
+    saved = false;
+  });
   input.addEventListener('input', () => {
+    if (composing) return;
     marks = renameMark(marks, mark.id, input.value);
     saved = false;
   });
@@ -689,8 +699,17 @@ function dropZone(): HTMLElement {
   return zone;
 }
 
+interface DragBand {
+  id: string;
+  index: number;
+  top: number;
+  bottom: number;
+  offsetTop: number;
+  height: number;
+}
+
 function bindListDrag(list: HTMLElement): void {
-  let drag: { id: string; pointerId: number; startY: number; moved: boolean; gap: number } | null = null;
+  let drag: { id: string; pointerId: number; startY: number; moved: boolean; gap: number; bands: DragBand[] } | null = null;
   const rows = () => [...list.querySelectorAll<HTMLElement>('.bm-item')];
   const line = () => {
     let node = list.querySelector<HTMLElement>('.bm-drop-line');
@@ -701,17 +720,16 @@ function bindListDrag(list: HTMLElement): void {
     }
     return node;
   };
-  const placeLine = (gap: number) => {
-    const items = rows();
+  const placeLine = (gap: number, bands: readonly DragBand[]) => {
     const marker = line();
-    if (items.length === 0) {
+    if (bands.length === 0) {
       marker.hidden = true;
       return;
     }
     marker.hidden = false;
-    const top = gap <= 0 ? items[0].offsetTop : gap >= items.length
-      ? items[items.length - 1].offsetTop + items[items.length - 1].offsetHeight
-      : items[gap].offsetTop;
+    const at = bands.find((band) => band.index === gap);
+    const last = bands[bands.length - 1];
+    const top = at ? at.offsetTop : last.offsetTop + last.height;
     marker.style.top = `${Math.max(0, top - 2)}px`;
   };
   list.addEventListener('pointerdown', (event) => {
@@ -721,12 +739,24 @@ function bindListDrag(list: HTMLElement): void {
     if (!handle) return;
     const row = handle.closest('.bm-item');
     if (!(row instanceof HTMLElement) || !row.dataset.id) return;
+    const bands = rows().map((item) => {
+      const box = item.getBoundingClientRect();
+      return {
+        id: item.dataset.id ?? '',
+        index: Number(item.dataset.index),
+        top: box.top,
+        bottom: box.bottom,
+        offsetTop: item.offsetTop,
+        height: item.offsetHeight,
+      };
+    });
     drag = {
       id: row.dataset.id,
       pointerId: event.pointerId,
       startY: event.clientY,
       moved: false,
       gap: Number(row.dataset.index),
+      bands,
     };
     row.classList.add('is-dragging');
     list.classList.add('is-sorting');
@@ -736,13 +766,10 @@ function bindListDrag(list: HTMLElement): void {
   list.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     if (Math.abs(event.clientY - drag.startY) > 4) drag.moved = true;
-    const boxes = rows().map((row) => {
-      const box = row.getBoundingClientRect();
-      return { top: box.top, bottom: box.bottom };
-    });
-    drag.gap = dropGap(event.clientY, boxes);
-    if (drag.moved) placeLine(drag.gap);
-    const current = rows().find((row) => row.dataset.id === drag?.id);
+    const still = drag.bands.filter((band) => band.id !== drag?.id);
+    drag.gap = gapFromBands(event.clientY, still, marks);
+    if (drag.moved) placeLine(drag.gap, drag.bands);
+    const current = rows().find((item) => item.dataset.id === drag?.id);
     if (current) current.style.transform = drag.moved ? `translateY(${event.clientY - drag.startY}px)` : '';
   });
   const finish = (event: PointerEvent) => {
@@ -762,6 +789,12 @@ function bindListDrag(list: HTMLElement): void {
   };
   list.addEventListener('pointerup', finish);
   list.addEventListener('pointercancel', finish);
+}
+
+function renderCancelled(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : '';
+  const message = err instanceof Error ? err.message : String(err);
+  return name === 'RenderingCancelledException' || /RenderingCancelled/i.test(message);
 }
 
 void loadPdfjs();

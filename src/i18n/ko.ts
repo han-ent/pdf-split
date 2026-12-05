@@ -81,6 +81,7 @@ export const ko = {
   previewHint: '체크한 북마크마다 파일이 하나 만들어집니다.',
   splitHint: '하위 북마크를 체크하면 그 구간이 별도 파일이 되고, 위 항목의 범위는 그만큼 줄어듭니다.',
   subNote: '체크하지 않은 하위 북마크는 위 파일 안에 남습니다.',
+  samePageEmpty: '같은 쪽에서 시작하는 하위 파일이 있어 이 항목만의 쪽이 없습니다.',
   prefix: '파일명 앞에 번호 붙이기',
   prefixExample: (start: number) => (start === 1 ? '01_제목.pdf' : '00_제목.pdf'),
   prefixFrom00: '00부터',

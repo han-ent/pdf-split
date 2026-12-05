@@ -30,6 +30,8 @@ export interface BookmarkPart {
   start: number;
   /** 1-based inclusive page. */
   end: number;
+  /** Checked, but a nested file starts on the same page so this section has no pages of its own. */
+  empty?: boolean;
 }
 
 export interface PagePart {

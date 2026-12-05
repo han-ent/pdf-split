@@ -194,6 +194,20 @@ describe('section spans and checked files', () => {
     expect(child).toMatchObject({ file: false, inside: true, start: 5, end: 9 });
     expect(parentOnly.find((row) => row.title === '서론')).toMatchObject({ file: true, start: 1, end: 9 });
   });
+
+  it('warns when a checked child starts on the parent page', () => {
+    const flat: FlatBookmark[] = [
+      { level: 1, title: '서론', page: 1 },
+      { level: 2, title: '같은쪽', page: 1 },
+      { level: 1, title: '본론', page: 5 },
+    ];
+    const parts = fileRanges(flat, new Set([0, 1, 2]), 10);
+    expect(parts.find((part) => part.title === '서론')).toMatchObject({ empty: true });
+    expect(parts.find((part) => part.title === '같은쪽')).toMatchObject({ empty: false, start: 1, end: 4 });
+    const rows = splitOutlineRows(flat, 10, new Set([0, 1, 2]), new Set([0]), '');
+    expect(rows.find((row) => row.title === '서론')).toMatchObject({ checked: true, empty: true, file: false });
+    expect(rows.find((row) => row.title === '같은쪽')).toMatchObject({ file: true, ordinal: 0 });
+  });
 });
 
 describe('sanitizeFilename', () => {
@@ -208,6 +222,7 @@ describe('sanitizeFilename', () => {
 
   it('numbers files and avoids collisions the way the desktop app does', () => {
     expect(outputFileNames(['극한', '미분'], true)).toEqual(['00_극한.pdf', '01_미분.pdf']);
+    expect(outputFileNames(['00_Contents', '본문'], true)).toEqual(['00_Contents.pdf', '01_본문.pdf']);
     expect(outputFileNames(['극한', '미분'], true, 'untitled', 1)).toEqual(['01_극한.pdf', '02_미분.pdf']);
     expect(prefixWidth(100, 0)).toBe(2);
     expect(prefixWidth(101, 0)).toBe(3);

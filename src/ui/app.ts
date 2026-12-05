@@ -416,14 +416,14 @@ function bookmarkBody(): HTMLElement {
 
 function splitFileRow(row: SplitRow, generated: string): HTMLElement {
   const text = copy();
-  const node = el('div', `split-row${row.inside ? ' is-inside' : ''}${row.file ? '' : ' is-off'}`);
+  const node = el('div', `split-row${row.inside ? ' is-inside' : ''}${row.checked ? '' : ' is-off'}${row.empty ? ' is-empty-range' : ''}`);
   node.style.setProperty('--depth', String(Math.min(row.depth, 8)));
   node.setAttribute('role', 'listitem');
   if (row.file && row.ordinal !== null) node.style.setProperty('--tab', tabVar(row.ordinal));
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.className = 'toc-check';
-  box.checked = row.file;
+  box.checked = row.checked;
   box.disabled = busy;
   box.setAttribute('aria-label', text.includeSection(row.title || text.fallbackTitle));
   box.addEventListener('change', () => {
@@ -439,7 +439,7 @@ function splitFileRow(row: SplitRow, generated: string): HTMLElement {
   const title = el('span', 'toc-title', row.title || text.fallbackTitle);
   title.title = row.title;
   const pages = row.end - row.start + 1;
-  const range = el('span', 'toc-range', text.pageSpan(row.start, row.end, pages));
+  const range = el('span', 'toc-range', row.empty ? text.samePageEmpty : text.pageSpan(row.start, row.end, pages));
   node.append(box, badge, title, range);
   if (row.file) {
     const input = document.createElement('input');
@@ -456,7 +456,7 @@ function splitFileRow(row: SplitRow, generated: string): HTMLElement {
       splitOutputs = null;
     });
     node.append(input);
-  } else {
+  } else if (!row.empty) {
     node.append(el('div', 'toc-sub', row.inside ? text.insideFile : text.excluded));
   }
   return node;
@@ -468,7 +468,7 @@ function tabVar(ordinal: number): string {
 
 function badgeText(ordinal: number): string {
   if (!prefix) return String(ordinal + 1);
-  const total = fileRanges(loaded?.flat ?? [], selected, loaded?.pageCount ?? 1).length;
+  const total = fileRanges(loaded?.flat ?? [], selected, loaded?.pageCount ?? 1).filter((part) => !part.empty).length;
   return String(prefixStart + ordinal).padStart(prefixWidth(total, prefixStart), '0');
 }
 
@@ -627,7 +627,7 @@ function prefixStartButton(start: 0 | 1, label: string): HTMLButtonElement {
 
 function splitExportCount(): number {
   if (!loaded) return 0;
-  if (kind === 'bookmark') return fileRanges(loaded.flat, selected, loaded.pageCount).length;
+  if (kind === 'bookmark') return fileRanges(loaded.flat, selected, loaded.pageCount).filter((part) => !part.empty).length;
   if (!pageParts) return 0;
   return pageParts.filter((_, index) => pageChecked.has(index)).length;
 }
@@ -717,7 +717,7 @@ async function exportSplit(): Promise<void> {
 
 function bookmarkPieces() {
   if (!loaded) return null;
-  const plan = fileRanges(loaded.flat, selected, loaded.pageCount);
+  const plan = fileRanges(loaded.flat, selected, loaded.pageCount).filter((part) => !part.empty);
   const names = outputFileNames(
     plan.map((part) => part.title),
     prefix,

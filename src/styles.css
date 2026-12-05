@@ -1204,9 +1204,36 @@ h2.pane-title { font-weight: 700; }
 }
 
 @media (min-width: 801px) {
+  .wrap:has(#bookmark-pane) {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-top: 12px;
+    padding-bottom: 8px;
+  }
+  .wrap:has(#bookmark-pane) > header,
+  .wrap:has(#bookmark-pane) > .site-footer { flex: none; }
+  .wrap:has(#bookmark-pane) h1 { font-size: 28px; }
+  .wrap:has(#bookmark-pane) .tagline { margin-bottom: 4px; }
+  #bookmark-pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-top: 4px;
+    overflow: hidden;
+  }
+  #bookmark-pane .filebar,
+  #bookmark-pane .bm-toolbar,
+  #bookmark-pane .action-bar,
+  #bookmark-pane .status,
+  #bookmark-pane .bm-progress { flex: none; }
   .bm-stage {
-    height: calc(100dvh - 300px);
-    min-height: 420px;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    margin-top: 8px;
+    grid-template-columns: 88px minmax(160px, 0.9fr) minmax(22rem, 1.15fr);
     align-items: stretch;
   }
   .bm-thumbs {
@@ -1243,27 +1270,35 @@ h2.pane-title { font-weight: 700; }
     object-fit: contain;
   }
   .bm-editor .bm-item {
-    align-items: center;
+    align-items: flex-start;
+    height: auto;
     min-height: 0;
-    height: 40px;
-    padding: 0 6px;
-    overflow: hidden;
+    padding: 4px 6px;
+    overflow: visible;
   }
-  .bm-body {
+  .bm-editor .bm-body {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
   }
-  .bm-title {
+  .bm-editor .bm-title {
+    flex: 1 1 auto;
+    min-width: 12rem;
+    width: 100%;
     min-height: 32px;
     padding: 2px 8px;
-    flex: 1;
   }
-  .bm-actions { flex-wrap: nowrap; margin-top: 0; }
+  .bm-editor .bm-actions {
+    flex-wrap: wrap;
+    margin-top: 0;
+  }
   .bm-editor .bm-actions .btn {
-    min-height: 0;
-    height: 32px;
-    padding: 0 6px;
+    min-height: 28px;
+    height: auto;
+    padding: 2px 6px;
     font-size: 12px;
     white-space: nowrap;
   }

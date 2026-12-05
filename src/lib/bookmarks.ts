@@ -76,19 +76,25 @@ export function fileRanges(
   return indexes.map((flatIndex, ordinal) => {
     const natural = sectionSpan(flat, flatIndex, totalPages);
     let end = natural.end;
+    let empty = false;
     for (let cursor = ordinal + 1; cursor < indexes.length; cursor += 1) {
-      const nextPage = Math.max(1, Math.min(Math.floor(flat[indexes[cursor]].page) || 1, totalPages));
-      if (nextPage > natural.start) {
-        end = Math.min(end, nextPage - 1);
+      const next = flat[indexes[cursor]];
+      const nextPage = Math.max(1, Math.min(Math.floor(next.page) || 1, totalPages));
+      const nested = next.level > flat[flatIndex].level;
+      if (nested && nextPage <= natural.start) {
+        empty = true;
         break;
       }
+      if (nextPage > natural.start) end = Math.min(end, nextPage - 1);
+      break;
     }
     return {
       flatIndex,
       ordinal,
       title: flat[flatIndex].title,
       start: natural.start,
-      end: Math.max(natural.start, end),
+      end: empty ? natural.start : Math.max(natural.start, end),
+      empty,
     };
   });
 }
@@ -100,6 +106,9 @@ export interface SplitRow {
   start: number;
   end: number;
   file: boolean;
+  /** Selected, including a section that has no pages left. */
+  checked: boolean;
+  empty: boolean;
   ordinal: number | null;
   inside: boolean;
 }
@@ -112,7 +121,10 @@ export function splitOutlineRows(
   query: string,
 ): SplitRow[] {
   const roots = buildToc(flat, totalPages);
-  const byIndex = new Map(fileRanges(flat, checked, totalPages).map((part) => [part.flatIndex, part]));
+  const flagged = fileRanges(flat, checked, totalPages);
+  const produced = flagged.filter((part) => !part.empty).map((part, ordinal) => ({ ...part, ordinal }));
+  const byIndex = new Map(produced.map((part) => [part.flatIndex, part]));
+  const emptyIds = new Set(flagged.filter((part) => part.empty).map((part) => part.flatIndex));
   const needle = query.trim().toLowerCase();
   const rows: SplitRow[] = [];
   const visit = (nodes: readonly TocNode[], depth: number, ownerFile: boolean) => {
@@ -121,6 +133,7 @@ export function splitOutlineRows(
       const childHit = !!needle && node.children.some((child) => subtreeMatches(child, needle));
       if (needle && !self && !childHit) continue;
       const file = byIndex.get(node.flatIndex);
+      const isEmpty = emptyIds.has(node.flatIndex);
       const isFile = !!file;
       const range = file ?? { start: node.start, end: node.end };
       rows.push({
@@ -130,8 +143,10 @@ export function splitOutlineRows(
         start: range.start,
         end: range.end,
         file: isFile,
+        checked: isFile || isEmpty,
+        empty: isEmpty,
         ordinal: file ? file.ordinal : null,
-        inside: !isFile && ownerFile,
+        inside: !isFile && !isEmpty && ownerFile,
       });
       const open = node.children.length > 0 && (!!childHit || expanded.has(node.flatIndex));
       if (open) visit(node.children, depth + 1, isFile || ownerFile);

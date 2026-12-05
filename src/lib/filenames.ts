@@ -50,7 +50,10 @@ export function outputFileNames(
   const width = prefixWidth(titles.length, start);
   return titles.map((title, index) => {
     const safe = sanitizeFilename(title, fallback);
-    const filename = prefix ? `${String(start + index).padStart(width, '0')}_${safe}.pdf` : `${safe}.pdf`;
+    const alreadyNumbered = /^\d+_/.test(safe);
+    const filename = prefix && !alreadyNumbered
+      ? `${String(start + index).padStart(width, '0')}_${safe}.pdf`
+      : `${safe}.pdf`;
     return uniquePdfName(filename, used);
   });
 }

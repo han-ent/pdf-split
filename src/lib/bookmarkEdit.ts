@@ -75,6 +75,37 @@ export function dropGap(pointerY: number, rows: readonly { top: number; bottom: 
   return rows.length;
 }
 
+/** Lower half of a row inserts after that row's whole subtree, so it stays at the same level. */
+export function gapForHalf(marks: readonly { level: number }[], index: number, half: 'before' | 'after'): number {
+  if (half === 'before') return Math.max(0, index);
+  let end = index + 1;
+  const level = marks[index]?.level ?? 1;
+  while (end < marks.length && marks[end].level > level) end += 1;
+  return end;
+}
+
+/**
+ * Gap from pointer Y and row bands measured before the drag transform.
+ * Pass bands that omit the dragged row: its translated box follows the pointer and would report a no-op.
+ * The lower half of a parent lands after its children.
+ */
+export function gapFromBands(
+  pointerY: number,
+  bands: readonly { top: number; bottom: number; index: number }[],
+  marks: readonly { level: number }[],
+): number {
+  if (bands.length === 0) return 0;
+  if (pointerY < bands[0].top) return bands[0].index;
+  for (const band of bands) {
+    if (pointerY <= band.bottom) {
+      const mid = (band.top + band.bottom) / 2;
+      return gapForHalf(marks, band.index, pointerY < mid ? 'before' : 'after');
+    }
+  }
+  const last = bands[bands.length - 1];
+  return gapForHalf(marks, last.index, 'after');
+}
+
 /**
  * Insert a bookmark in page order.
  * The new row takes the following row's level so it does not adopt that row as a child.

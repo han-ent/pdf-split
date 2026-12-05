@@ -94,6 +94,7 @@ export const en = {
   previewHint: 'Each checked bookmark becomes one file.',
   splitHint: 'Check a nested bookmark to make it its own file. The parent range shrinks to match.',
   subNote: 'Unchecked nested bookmarks stay inside the file above them.',
+  samePageEmpty: 'A nested file starts on this same page, so this section has no pages of its own.',
   prefix: 'Number the start of each filename',
   prefixExample: (start: number) => (start === 1 ? '01_Title.pdf' : '00_Title.pdf'),
   prefixFrom00: 'From 00',

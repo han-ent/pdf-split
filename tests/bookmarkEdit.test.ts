@@ -6,6 +6,7 @@ import {
   canOutdent,
   deleteMark,
   dropGap,
+  gapFromBands,
   indentMark,
   marksFromFlat,
   marksToFlat,
@@ -123,6 +124,37 @@ describe('bookmark editor', () => {
     expect(dropGap(rows[4].bottom + 30, rows)).toBe(5);
     expect(moveBlockTo(marks, 'E', 0).map((mark) => mark.id)).toEqual(['E', 'A', 'B', 'C', 'D']);
     expect(moveBlockTo(marks, 'A', 5).map((mark) => mark.id)).toEqual(['B', 'C', 'D', 'E', 'A']);
+  });
+
+  it('moves downward using cached rows and lands after a parent subtree', () => {
+    const flat = [
+      row('A', 1, 'A', 1),
+      row('B', 1, 'B', 2),
+      row('C', 1, 'C', 3),
+      row('C1', 2, 'C1', 4),
+    ];
+    const bands = [
+      { index: 1, top: 40, bottom: 80 },
+      { index: 2, top: 80, bottom: 120 },
+      { index: 3, top: 120, bottom: 160 },
+    ];
+    expect(gapFromBands(70, bands, flat)).toBe(2);
+    expect(moveBlockTo(flat, 'A', gapFromBands(70, bands, flat)).map((mark) => mark.id)).toEqual(['B', 'A', 'C', 'C1']);
+    const afterParent = gapFromBands(110, bands, flat);
+    expect(afterParent).toBe(4);
+    const moved = moveBlockTo(flat, 'A', afterParent);
+    expect(moved.map((mark) => [mark.id, mark.level])).toEqual([
+      ['B', 1],
+      ['C', 1],
+      ['C1', 2],
+      ['A', 1],
+    ]);
+    const bottom = [
+      { index: 0, top: 0, bottom: 40 },
+      { index: 2, top: 80, bottom: 120 },
+    ];
+    expect(gapFromBands(200, bottom, flat)).toBe(4);
+    expect(moveBlockTo(flat, 'B', 4).map((mark) => mark.id)).toEqual(['A', 'C', 'C1', 'B']);
   });
 
   it('does not make the following child belong to a row dropped above a section', () => {
