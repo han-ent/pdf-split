@@ -2,6 +2,8 @@ node_modules
 dist
 public/standard_fonts/
 public/cmaps/
+tests/browser/*.pdf
+public/fixture-heavy.pdf
 .DS_Store
 *.local
 *.pdf

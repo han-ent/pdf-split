@@ -1,6 +1,5 @@
 import './tools.css';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PDFDocument } from 'pdf-lib';
 import { catalogFor, getLang } from '../../i18n';
 import { ko } from '../../i18n/ko';
 import {
@@ -13,6 +12,8 @@ import {
 import { downloadBlob, isPdf, readFile, releaseDownloads } from '../../lib/files';
 import { sanitizeFilename } from '../../lib/filenames';
 import { fileStem, formatBytes } from '../../lib/format';
+import { outlineFromFlat } from '../../lib/organizeOutline';
+import { readOutline } from '../../lib/outlineRead';
 import { pdfjsReadOptions } from '../../lib/pdfjsEnv';
 import type { ToolApi } from '../toolTabs';
 import { banner, button, dropZone, el, toolError } from './widgets';
@@ -29,6 +30,7 @@ interface Source {
   id: string;
   name: string;
   bytes: Uint8Array;
+  outline: ReturnType<typeof outlineFromFlat>;
 }
 
 interface ThumbPage {
@@ -63,9 +65,10 @@ function text() {
   return catalogFor(getLang());
 }
 
-async function pageCountOf(bytes: Uint8Array): Promise<number> {
-  const doc = await PDFDocument.load(bytes.slice());
-  return doc.getPageCount();
+async function openSource(bytes: Uint8Array): Promise<{ pageCount: number; outline: ReturnType<typeof outlineFromFlat> }> {
+  const read = await readOutline(bytes);
+  if (read.pageCount < 1) throw new Error('empty');
+  return { pageCount: read.pageCount, outline: outlineFromFlat(read.flat) };
 }
 
 function placements(onlySelected: boolean): PagePlacement[] {
@@ -82,7 +85,9 @@ async function build(onlySelected: boolean): Promise<Uint8Array> {
   const chosen = placements(onlySelected);
   const used = new Set(chosen.map((item) => item.sourceId));
   return assemblePages(
-    sources.filter((source) => used.has(source.id)).map((source) => ({ id: source.id, bytes: source.bytes })),
+    sources
+      .filter((source) => used.has(source.id))
+      .map((source) => ({ id: source.id, bytes: source.bytes, outline: source.outline })),
     chosen,
   );
 }
@@ -374,12 +379,11 @@ async function loadMain(host: HTMLElement, files: File[]): Promise<void> {
   try {
     await closeDocs();
     const bytes = await readFile(file, () => {});
-    const count = await pageCountOf(bytes);
-    if (count < 1) throw new Error('empty');
+    const opened = await openSource(bytes);
     const id = `s${++idSeq}`;
     reset(
-      [{ id, name: file.name, bytes }],
-      Array.from({ length: count }, (_, pageIndex) => ({
+      [{ id, name: file.name, bytes, outline: opened.outline }],
+      Array.from({ length: opened.pageCount }, (_, pageIndex) => ({
         id: `p${++idSeq}`,
         sourceId: id,
         pageIndex,
@@ -422,11 +426,10 @@ async function insertFile(host: HTMLElement, file: File): Promise<void> {
   draw(host, generation);
   try {
     const bytes = await readFile(file, () => {});
-    const count = await pageCountOf(bytes);
-    if (count < 1) throw new Error('empty');
+    const opened = await openSource(bytes);
     const id = `s${++idSeq}`;
-    sources = [...sources, { id, name: file.name, bytes }];
-    const added = Array.from({ length: count }, (_, pageIndex) => ({
+    sources = [...sources, { id, name: file.name, bytes, outline: opened.outline }];
+    const added = Array.from({ length: opened.pageCount }, (_, pageIndex) => ({
       id: `p${++idSeq}`,
       sourceId: id,
       pageIndex,
@@ -436,7 +439,7 @@ async function insertFile(host: HTMLElement, file: File): Promise<void> {
     const lastSelected = slots.reduce((at, slot, index) => (slot.selected ? index : at), -1);
     const at = lastSelected >= 0 ? lastSelected + 1 : slots.length;
     slots = [...slots.slice(0, at), ...added, ...slots.slice(at)];
-    notice = text().organizeInserted(count);
+    notice = text().organizeInserted(opened.pageCount);
   } catch (err) {
     console.error(err);
     error = toolError(err, text());

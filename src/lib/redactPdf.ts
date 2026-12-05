@@ -55,7 +55,41 @@ function needsUnicode(text: string): boolean {
 async function unicodeFont(doc: PDFDocument, fontBytes: Uint8Array): Promise<PDFFont> {
   const fontkit = (await import('@pdf-lib/fontkit')).default;
   doc.registerFontkit(fontkit);
-  return doc.embedFont(fontBytes, { subset: true });
+  // Subsetting this font drops most Hangul outlines and leaves a few Latin letters.
+  return doc.embedFont(fontBytes, { subset: false });
+}
+
+export interface NoteLine {
+  text: string;
+  x: number;
+  y: number;
+}
+
+/** Break text so each line stays inside the box, and stop at the bottom edge. */
+export function layoutNoteLines(rect: PdfRect, text: string, font: PDFFont, fontSize: number): NoteLine[] {
+  const size = Math.max(6, Math.min(96, fontSize));
+  const maxWidth = Math.max(4, rect.width - 6);
+  const lines: string[] = [];
+  for (const paragraph of text.split(/\n/)) {
+    let line = '';
+    for (const char of paragraph) {
+      const next = line + char;
+      if (line && font.widthOfTextAtSize(next, size) > maxWidth) {
+        lines.push(line);
+        line = char.trim() === '' ? '' : char;
+      } else line = next;
+    }
+    lines.push(line);
+  }
+  const leading = size * 1.2;
+  let baseline = rect.y + rect.height - size - 2;
+  const placed: NoteLine[] = [];
+  for (const line of lines) {
+    if (baseline < rect.y + 1) break;
+    if (line) placed.push({ text: line, x: rect.x + 3, y: baseline });
+    baseline -= leading;
+  }
+  return placed;
 }
 
 /**
@@ -104,13 +138,16 @@ export async function editPdf(
     if (!font) throw new PdfToolError('font');
     const color = parseHexColor(mark.color) ?? { r: 0, g: 0, b: 0 };
     const size = Math.max(6, Math.min(96, mark.fontSize));
-    page.drawText(text, {
-      x: rect.x + 3,
-      y: rect.y + Math.max(2, (rect.height - size) * 0.35),
-      size,
-      font,
-      color: rgb(color.r, color.g, color.b),
-    });
+    const lines = layoutNoteLines(rect, text, font, size);
+    for (const line of lines) {
+      page.drawText(line.text, {
+        x: line.x,
+        y: line.y,
+        size,
+        font,
+        color: rgb(color.r, color.g, color.b),
+      });
+    }
   }
 
   const redacted = new Set(marks.filter((mark) => mark.kind === 'redact').map((mark) => mark.pageIndex));

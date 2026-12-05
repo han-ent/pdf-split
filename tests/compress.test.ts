@@ -1,8 +1,8 @@
 import { zlibSync } from 'fflate';
-import { encode as encodeJpeg } from 'jpeg-js';
 import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { compressPdf, pickSmaller } from '../src/lib/compressPdf';
+import { encodeJpeg } from '../src/lib/jpegCodec';
 import { imagePlacements } from '../src/lib/pdfImages';
 import { pageTexts } from '../src/lib/pdfText';
 
@@ -114,11 +114,11 @@ describe('compressPdf', () => {
     const width = 900;
     const height = 700;
     const rgba = noisyRgba(width, height);
-    const jpeg = encodeJpeg({ data: rgba, width, height }, 90);
+    const jpeg = await encodeJpeg(rgba, width, height, 90);
     const doc = await PDFDocument.create();
     const page = doc.addPage([400, 500]);
     page.drawText('Caption stays', { x: 36, y: 460, size: 16 });
-    const image = await doc.embedJpg(jpeg.data);
+    const image = await doc.embedJpg(jpeg);
     page.drawImage(image, { x: 40, y: 80, width: 72, height: 56 });
     const bytes = await doc.save();
 
@@ -126,6 +126,7 @@ describe('compressPdf', () => {
     expect(result.keptOriginal).toBe(false);
     expect(result.bytes.length).toBeLessThan(bytes.length);
     expect(result.imagesChanged).toBe(1);
+    expect(result.imagesFailed).toBe(0);
     const opened = await PDFDocument.load(result.bytes);
     expect(opened.getPageCount()).toBe(1);
     const text = await pageTexts(result.bytes);
@@ -169,12 +170,12 @@ describe('compressPdf', () => {
   });
 
   it('shares one copy of a duplicated image', async () => {
-    const jpeg = encodeJpeg({ data: noisyRgba(80, 60), width: 80, height: 60 }, 80);
+    const jpeg = await encodeJpeg(noisyRgba(80, 60), 80, 60, 80);
     const doc = await PDFDocument.create();
     const page = doc.addPage();
     page.drawText('Shared', { x: 40, y: 700, size: 18 });
-    const first = await doc.embedJpg(jpeg.data);
-    const second = await doc.embedJpg(jpeg.data);
+    const first = await doc.embedJpg(jpeg);
+    const second = await doc.embedJpg(jpeg);
     page.drawImage(first, { x: 40, y: 400, width: 80, height: 60 });
     page.drawImage(second, { x: 200, y: 400, width: 80, height: 60 });
     const bytes = await doc.save({ useObjectStreams: false });

@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8" />
+<script type="module">
+  import workerUrl from '/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+  import { setPdfWorkerSrc } from '/src/lib/outlineRead.ts';
+  import { compressPdf } from '/src/lib/compressPdf.ts';
+
+  setPdfWorkerSrc(workerUrl);
+
+  const root = document.documentElement;
+  try {
+    const response = await fetch('/fixture-heavy.pdf');
+    if (!response.ok) throw new Error('fixture');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const out = await compressPdf(bytes, { stripMetadata: false, imageDpi: 150, jpegQuality: 55 });
+    root.dataset.done = '1';
+    root.dataset.length = String(out.bytes.byteLength);
+    root.dataset.kept = out.keptOriginal ? '1' : '0';
+    root.dataset.changed = String(out.imagesChanged);
+    root.dataset.failed = String(out.imagesFailed);
+    root.dataset.before = String(bytes.byteLength);
+  } catch (err) {
+    root.dataset.done = '1';
+    root.dataset.error = err instanceof Error ? err.message : String(err);
+  }
+</script>
