@@ -17,6 +17,7 @@ import { errorCodeFrom, type JobErrorCode } from '../lib/errors';
 import { fileStem, formatBytes } from '../lib/format';
 import { downloadBlob, isPdf, readFile, releaseDownloads } from '../lib/files';
 import { readOutline } from '../lib/outlineRead';
+import { bookmarkBusy, installBookmarkTab, mountBookmarkPane, renderBookmarkPane } from './bookmarkPane';
 import { formatPageParts, parsePageRanges, rangesEvery, type RangeErrorCode } from '../lib/pageRanges';
 import type { ProgressEvent } from '../lib/progress';
 import { JobError, runJob } from '../lib/runJob';
@@ -63,7 +64,7 @@ interface MergeItem {
   error: ItemIssue | null;
 }
 
-type Tab = 'split' | 'merge';
+type Tab = 'split' | 'bookmark' | 'merge';
 type SplitKind = 'bookmark' | 'pages';
 
 let root: HTMLElement;
@@ -108,6 +109,12 @@ let idSeq = 0;
 
 export function startApp(mount: HTMLElement): void {
   root = mount;
+  installBookmarkTab({
+    render,
+    handoff: handoffBookmarks,
+    isAppBusy: () => busy,
+    tab: () => tab,
+  });
   window.addEventListener('dragover', (event) => event.preventDefault());
   window.addEventListener('drop', (event) => event.preventDefault());
   root.addEventListener('mouseover', (event) => linkFrom(event.target));
@@ -122,12 +129,14 @@ function render(): void {
   const focus = captureFocus();
   const pageY = window.scrollY;
   const view = el('div', 'wrap');
-  view.append(renderHeader(), tab === 'split' ? renderSplit() : renderMerge(), renderFooter());
+  const pane = tab === 'split' ? renderSplit() : tab === 'merge' ? renderMerge() : renderBookmarkPane();
+  view.append(renderHeader(), pane, renderFooter());
   root.replaceChildren(view);
   root.toggleAttribute('aria-busy', busy);
   mountWindows();
   window.scrollTo(0, pageY);
   restoreFocus(focus);
+  mountBookmarkPane();
   if (focusResults) {
     focusResults = false;
     document.getElementById('split-results')?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
@@ -177,22 +186,55 @@ function langButton(lang: Lang, label: string, name: string): HTMLButtonElement 
 function tabs(): HTMLElement {
   const bar = el('div', 'tabs');
   bar.append(
-    tabButton(copy().tabSplit, tab === 'split', () => switchTab('split')),
-    tabButton(copy().tabMerge, tab === 'merge', () => switchTab('merge')),
+    tabButton('split', copy().tabSplit, tab === 'split', () => switchTab('split')),
+    tabButton('bookmark', copy().tabBookmark, tab === 'bookmark', () => switchTab('bookmark')),
+    tabButton('merge', copy().tabMerge, tab === 'merge', () => switchTab('merge')),
   );
   return bar;
 }
 
-function tabButton(label: string, on: boolean, onClick: () => void): HTMLButtonElement {
+function tabButton(id: Tab, label: string, on: boolean, onClick: () => void): HTMLButtonElement {
   const node = button(label, '', onClick);
+  node.dataset.tab = id;
   node.setAttribute('aria-selected', on ? 'true' : 'false');
   return node;
 }
 
 function switchTab(next: Tab): void {
-  if (busy || tab === next) return;
+  if (busy || bookmarkBusy() || tab === next) return;
   tab = next;
   render();
+}
+
+function handoffBookmarks(file: File, pageCount: number, flat: FlatBookmark[]): void {
+  if (busy) return;
+  releaseDownloads();
+  adoptPdf(file, pageCount, flat);
+  tab = 'split';
+  render();
+  window.scrollTo(0, 0);
+}
+
+function adoptPdf(file: File, pageCount: number, flat: FlatBookmark[]): void {
+  loaded = { file, pageCount, flat };
+  tocRoots = buildToc(flat, pageCount);
+  const levels = levelsIn(flat);
+  level = levels[0] ?? 1;
+  expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
+  treeQuery = '';
+  treeScrollTop = 0;
+  previewScrollTop = 0;
+  savedFiles = new Set();
+  zipSaved = false;
+  const plan = planBookmarkSplits(flat, level, pageCount);
+  selected = new Set(plan.map((part) => part.ordinal));
+  kind = flat.length > 0 ? 'bookmark' : 'pages';
+  notice = flat.length > 0 ? null : 'noBookmarks';
+  pageParts = null;
+  pageInput = '';
+  pageChecked = new Set();
+  splitOutputs = null;
+  splitError = null;
 }
 
 function renderSplit(): HTMLElement {
@@ -564,23 +606,7 @@ async function openSplit(files: File[]): Promise<void> {
       splitError = 'empty';
       return;
     }
-    loaded = { file, pageCount, flat };
-    tocRoots = buildToc(flat, pageCount);
-    const levels = levelsIn(flat);
-    level = levels[0] ?? 1;
-    expanded = new Set(defaultExpandedIds(tocRoots, level, flat.length));
-    treeQuery = '';
-    treeScrollTop = 0;
-    previewScrollTop = 0;
-    savedFiles = new Set();
-    zipSaved = false;
-    const plan = planBookmarkSplits(flat, level, pageCount);
-    selected = new Set(plan.map((part) => part.ordinal));
-    kind = flat.length > 0 ? 'bookmark' : 'pages';
-    notice = flat.length > 0 ? null : 'noBookmarks';
-    pageParts = null;
-    pageInput = '';
-    pageChecked = new Set();
+    adoptPdf(file, pageCount, flat);
   } catch (err) {
     console.error(err);
     splitError = jobCode(err);
