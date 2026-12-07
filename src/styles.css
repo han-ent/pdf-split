@@ -1043,8 +1043,10 @@ h2.pane-title { font-weight: 700; }
 
 .bm-item {
   display: flex;
+  flex: 0 0 auto;
   gap: 4px;
   align-items: flex-start;
+  min-height: 40px;
   padding: 8px;
   border: 1px solid var(--rule);
   border-radius: 8px;
@@ -1112,6 +1114,7 @@ h2.pane-title { font-weight: 700; }
 }
 
 .bm-actions .btn {
+  flex: 0 0 auto;
   min-height: 36px;
   padding: 4px 8px;
   font-size: 13px;
@@ -1240,11 +1243,15 @@ h2.pane-title { font-weight: 700; }
     max-height: none;
     height: 100%;
   }
+  .bm-list-head { flex: none; }
   .bm-list {
-    flex: 1;
+    flex: 1 1 auto;
     height: auto;
     min-height: 0;
     max-height: none;
+    overflow-x: hidden;
+    overflow-y: auto;
+    align-items: stretch;
   }
   .bm-editor,
   .bm-preview {
@@ -1270,9 +1277,10 @@ h2.pane-title { font-weight: 700; }
     object-fit: contain;
   }
   .bm-editor .bm-item {
+    flex: 0 0 auto;
     align-items: flex-start;
     height: auto;
-    min-height: 0;
+    min-height: 40px;
     padding: 4px 6px;
     overflow: visible;
   }
