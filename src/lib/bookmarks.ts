@@ -36,11 +36,132 @@ export function levelsIn(flat: readonly FlatBookmark[]): number[] {
   return [...new Set(flat.map((item) => item.level))].sort((a, b) => a - b);
 }
 
+/**
+ * Span of one bookmark: its page through the page before the next bookmark
+ * at the same level or higher. A later chapter closes a child section, so a
+ * lone child does not run to the end of the document.
+ */
+export function sectionSpan(
+  flat: readonly FlatBookmark[],
+  index: number,
+  totalPages: number,
+): { start: number; end: number } {
+  const item = flat[index];
+  if (!item || totalPages < 1) return { start: 1, end: 1 };
+  const start = Math.max(1, Math.min(Math.floor(item.page) || 1, totalPages));
+  let end = totalPages;
+  for (let cursor = index + 1; cursor < flat.length; cursor += 1) {
+    if (flat[cursor].level <= item.level) {
+      const next = Math.max(1, Math.min(Math.floor(flat[cursor].page) || 1, totalPages + 1));
+      end = Math.min(totalPages, next - 1);
+      break;
+    }
+  }
+  return { start, end: Math.max(start, end) };
+}
+
+/**
+ * Ranges for the bookmarks the user checked as output files.
+ * A checked child ends the parent's file, and no file runs past its own section.
+ */
+export function fileRanges(
+  flat: readonly FlatBookmark[],
+  checked: ReadonlySet<number>,
+  totalPages: number,
+): BookmarkPart[] {
+  const indexes: number[] = [];
+  flat.forEach((_, index) => {
+    if (checked.has(index)) indexes.push(index);
+  });
+  return indexes.map((flatIndex, ordinal) => {
+    const natural = sectionSpan(flat, flatIndex, totalPages);
+    let end = natural.end;
+    let empty = false;
+    for (let cursor = ordinal + 1; cursor < indexes.length; cursor += 1) {
+      const next = flat[indexes[cursor]];
+      const nextPage = Math.max(1, Math.min(Math.floor(next.page) || 1, totalPages));
+      const nested = next.level > flat[flatIndex].level;
+      if (nested && nextPage <= natural.start) {
+        empty = true;
+        break;
+      }
+      if (nextPage > natural.start) end = Math.min(end, nextPage - 1);
+      break;
+    }
+    return {
+      flatIndex,
+      ordinal,
+      title: flat[flatIndex].title,
+      start: natural.start,
+      end: empty ? natural.start : Math.max(natural.start, end),
+      empty,
+    };
+  });
+}
+
+export interface SplitRow {
+  flatIndex: number;
+  depth: number;
+  title: string;
+  start: number;
+  end: number;
+  file: boolean;
+  /** Selected, including a section that has no pages left. */
+  checked: boolean;
+  empty: boolean;
+  ordinal: number | null;
+  inside: boolean;
+}
+
+export function splitOutlineRows(
+  flat: readonly FlatBookmark[],
+  totalPages: number,
+  checked: ReadonlySet<number>,
+  expanded: ReadonlySet<number>,
+  query: string,
+): SplitRow[] {
+  const roots = buildToc(flat, totalPages);
+  const flagged = fileRanges(flat, checked, totalPages);
+  const produced = flagged.filter((part) => !part.empty).map((part, ordinal) => ({ ...part, ordinal }));
+  const byIndex = new Map(produced.map((part) => [part.flatIndex, part]));
+  const emptyIds = new Set(flagged.filter((part) => part.empty).map((part) => part.flatIndex));
+  const needle = query.trim().toLowerCase();
+  const rows: SplitRow[] = [];
+  const visit = (nodes: readonly TocNode[], depth: number, ownerFile: boolean) => {
+    for (const node of nodes) {
+      const self = !needle || node.title.toLowerCase().includes(needle);
+      const childHit = !!needle && node.children.some((child) => subtreeMatches(child, needle));
+      if (needle && !self && !childHit) continue;
+      const file = byIndex.get(node.flatIndex);
+      const isEmpty = emptyIds.has(node.flatIndex);
+      const isFile = !!file;
+      const range = file ?? { start: node.start, end: node.end };
+      rows.push({
+        flatIndex: node.flatIndex,
+        depth,
+        title: node.title,
+        start: range.start,
+        end: range.end,
+        file: isFile,
+        checked: isFile || isEmpty,
+        empty: isEmpty,
+        ordinal: file ? file.ordinal : null,
+        inside: !isFile && !isEmpty && ownerFile,
+      });
+      const open = node.children.length > 0 && (!!childHit || expanded.has(node.flatIndex));
+      if (open) visit(node.children, depth + 1, isFile || ownerFile);
+    }
+  };
+  visit(roots, 0, false);
+  return rows;
+}
+
 export function flatToTree(flat: readonly FlatBookmark[]): OutlineNode[] {
   const roots: OutlineNode[] = [];
   const stack: { level: number; node: OutlineNode }[] = [];
   for (const item of flat) {
     const node: OutlineNode = { title: item.title, page: item.page, children: [] };
+    if (item.dest) node.dest = item.dest;
     while (stack.length > 0 && stack[stack.length - 1].level >= item.level) stack.pop();
     if (stack.length === 0) roots.push(node);
     else stack[stack.length - 1].node.children.push(node);
@@ -101,17 +222,10 @@ export interface TocRow {
 
 /** Outline tree with the same page span used when that bookmark's level is the cut. */
 export function buildToc(flat: readonly FlatBookmark[], totalPages: number): TocNode[] {
-  const ranges = new Map<number, { start: number; end: number }>();
-  for (const level of levelsIn(flat)) {
-    for (const part of planBookmarkSplits(flat, level, totalPages)) {
-      ranges.set(part.flatIndex, { start: part.start, end: part.end });
-    }
-  }
   const roots: TocNode[] = [];
   const stack: { level: number; node: TocNode }[] = [];
   flat.forEach((item, flatIndex) => {
-    const fallbackPage = totalPages < 1 ? 1 : Math.max(1, Math.min(item.page, totalPages));
-    const range = ranges.get(flatIndex) ?? { start: fallbackPage, end: fallbackPage };
+    const range = sectionSpan(flat, flatIndex, totalPages);
     const node: TocNode = {
       flatIndex,
       level: item.level,
@@ -205,9 +319,13 @@ export function visibleTocRows(
 }
 
 export function offsetOutline(nodes: readonly OutlineNode[], offset: number): OutlineNode[] {
-  return nodes.map((node) => ({
-    title: node.title,
-    page: node.page < 1 ? offset + 1 : node.page + offset,
-    children: offsetOutline(node.children, offset),
-  }));
+  return nodes.map((node) => {
+    const next: OutlineNode = {
+      title: node.title,
+      page: node.page < 1 ? offset + 1 : node.page + offset,
+      children: offsetOutline(node.children, offset),
+    };
+    if (node.dest) next.dest = node.dest;
+    return next;
+  });
 }

@@ -1,10 +1,17 @@
-import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, type PDFRef } from 'pdf-lib';
-import type { OutlineNode } from './types';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFNull, PDFNumber, type PDFRef } from 'pdf-lib';
+import type { OutlineDest, OutlineNode } from './types';
 
 interface BuiltItem {
   ref: PDFRef;
   dict: PDFDict;
   descendants: number;
+}
+
+function destination(doc: PDFDocument, pageIndex: number, spec: OutlineDest | undefined) {
+  const pageRef = doc.getPage(pageIndex).ref;
+  if (!spec) return doc.context.obj([pageRef, PDFName.of('Fit')]);
+  const args = spec.args.map((value) => (value == null ? PDFNull : PDFNumber.of(value)));
+  return doc.context.obj([pageRef, PDFName.of(spec.name), ...args]);
 }
 
 function linkSiblings(items: BuiltItem[]): void {
@@ -24,7 +31,7 @@ function buildLevel(doc: PDFDocument, nodes: readonly OutlineNode[], parent: PDF
     const kids = buildLevel(doc, node.children, ref);
     const descendants = kids.reduce((sum, kid) => sum + 1 + kid.descendants, 0);
     const pageIndex = Math.min(pageCount - 1, Math.max(0, Math.floor(node.page) - 1));
-    const dest = context.obj([doc.getPage(pageIndex).ref, PDFName.of('Fit')]);
+    const dest = destination(doc, pageIndex, node.dest);
     dict.set(PDFName.of('Title'), PDFHexString.fromText(node.title.trim() || 'untitled'));
     dict.set(PDFName.of('Parent'), parent);
     dict.set(PDFName.of('Dest'), dest);

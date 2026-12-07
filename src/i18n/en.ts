@@ -1,7 +1,7 @@
 /**
  * English copy. Keys match `ko` via `Catalog`.
  *
- * Download suffixes (`_나누기.zip`, `_합본.pdf`) and the footer credit
+ * Download suffixes (`_나누기.zip`, `_합본.pdf`, `_북마크.pdf`) and the footer credit
  * stay Korean. Saved files also keep the Korean untitled fallback and
  * page-range names from `ko.ts`, even though the on-screen labels
  * (`Untitled`, `Pages 1–10`) are translated here.
@@ -15,7 +15,7 @@ function count(n: number, one: string, many: string): string {
 export const en = {
   appTitle: 'Split PDF',
   metaDescription:
-    'Split a PDF by its bookmarks or page ranges, or merge several PDFs into one. Files stay in this browser and are never uploaded.',
+    'Add bookmarks to a PDF, split it by bookmarks or page ranges, or merge several PDFs. Files stay in this browser and are never uploaded.',
   langGroup: 'Language',
   langKo: '한',
   langEn: 'EN',
@@ -24,7 +24,34 @@ export const en = {
   kicker: 'Bookmark outline',
   tagline: 'Files never leave this browser.',
   tabSplit: 'Split',
+  tabBookmark: 'Add bookmarks',
   tabMerge: 'Merge',
+  dropBookmark: 'Drop a PDF to add bookmarks, or choose a file',
+  bmPreview: 'Page preview',
+  bmThumbs: 'Page thumbnails',
+  bmList: 'Bookmarks',
+  bmEmpty: 'No bookmarks yet. Add one for the current page.',
+  bmAdd: 'Add at this page',
+  bmDelete: 'Delete',
+  bmIndent: 'Indent',
+  bmOutdent: 'Outdent',
+  bmPageJump: (page: number) => `Page ${page}`,
+  bmPageStatus: (page: number, total: number) => `${page} / ${total}`,
+  bmPageTotal: (total: number) => `/ ${total}`,
+  bmPrev: 'Previous page',
+  bmNext: 'Next page',
+  bmThumb: (page: number) => `Show page ${page}`,
+  bmDefaultTitle: (page: number) => `p.${page}`,
+  bmQuick: 'Add a bookmark as you turn the page',
+  bmKeys: 'B adds · arrow keys change page · Enter confirms the title · Alt+arrows reorder and nest',
+  bmSave: 'Save bookmarks',
+  bmSplit: 'Split with these bookmarks',
+  bmTitle: 'Bookmark title',
+  bmCount: (marks: number) => count(marks, 'bookmark', 'bookmarks'),
+  bmGoto: (title: string, page: number) => `${title}, go to page ${page}`,
+  bmPageLabel: 'Page number',
+  bmSaving: 'Saving bookmarks…',
+  bookmarkSuffix: '_북마크.pdf',
   dropSplit: 'Drop a PDF here, or choose a file',
   dropMerge: 'Drop PDFs to merge, or choose files',
   chooseFile: 'Choose file',
@@ -64,11 +91,16 @@ export const en = {
   previewSummary: (selected: number, excluded: number) =>
     excluded > 0 ? `${selected} selected · ${excluded} excluded` : `${selected} selected`,
   previewEmpty: 'No sections selected.',
-  previewHint: 'A matching color in the outline and this list is one file.',
-  splitHint: 'Each section runs up to the next bookmark at the same level. The last one runs to the end of the document.',
-  subNote: 'Nested bookmarks stay inside the split file.',
+  previewHint: 'Each checked bookmark becomes one file.',
+  splitHint: 'Check a nested bookmark to make it its own file. The parent range shrinks to match.',
+  subNote: 'Unchecked nested bookmarks stay inside the file above them.',
+  samePageEmpty: 'A nested file starts on this same page, so this section has no pages of its own.',
   prefix: 'Number the start of each filename',
-  prefixExample: '001_Title.pdf',
+  prefixExample: (start: number) => (start === 1 ? '01_Title.pdf' : '00_Title.pdf'),
+  prefixFrom00: 'From 00',
+  prefixFrom01: 'From 01',
+  prefixStartLabel: 'Starting number',
+  fileName: 'File name',
   rangeLabel: (start: number, end: number) => (start === end ? `Page ${start}` : `Pages ${start}–${end}`),
   partTitle: (start: number, end: number) => (start === end ? `Page ${start}` : `Pages ${start}–${end}`),
   exportOne: 'Save PDF',

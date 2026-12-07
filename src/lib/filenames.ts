@@ -34,11 +34,26 @@ export function uniquePdfName(filename: string, used: Set<string>): string {
   return current;
 }
 
-export function outputFileNames(titles: string[], prefix: boolean, fallback = 'untitled'): string[] {
+/** 2 digits through 99, 3 digits once the highest number reaches 100. */
+export function prefixWidth(count: number, start: number): number {
+  const last = start + Math.max(count, 1) - 1;
+  return last >= 100 ? 3 : 2;
+}
+
+export function outputFileNames(
+  titles: string[],
+  prefix: boolean,
+  fallback = 'untitled',
+  start = 0,
+): string[] {
   const used = new Set<string>();
+  const width = prefixWidth(titles.length, start);
   return titles.map((title, index) => {
     const safe = sanitizeFilename(title, fallback);
-    const filename = prefix ? `${String(index + 1).padStart(3, '0')}_${safe}.pdf` : `${safe}.pdf`;
+    const alreadyNumbered = /^\d+_/.test(safe);
+    const filename = prefix && !alreadyNumbered
+      ? `${String(start + index).padStart(width, '0')}_${safe}.pdf`
+      : `${safe}.pdf`;
     return uniquePdfName(filename, used);
   });
 }

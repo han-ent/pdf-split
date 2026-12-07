@@ -104,7 +104,7 @@ describe('synthetic pdf bookmarks', () => {
       outline: outlineForPart(flat, part.flatIndex, part.start, part.end),
     }));
     const outputs = await splitPdf(bytes, pieces);
-    expect(outputs.map((file) => file.filename)).toEqual(['001_1장 함수.pdf', '002_2장 미분.pdf']);
+    expect(outputs.map((file) => file.filename)).toEqual(['00_1장 함수.pdf', '01_2장 미분.pdf']);
 
     const first = await readOutline(outputs[0].bytes);
     expect(first.pageCount).toBe(4);
