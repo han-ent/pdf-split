@@ -33,11 +33,11 @@ describe('site attribution', () => {
   });
 
   it('publishes the canonical page and social cards', () => {
-    expect(page).toContain('rel="canonical" href="https://han-ent.github.io/pdf-split/"');
-    expect(page).toContain('property="og:url" content="https://han-ent.github.io/pdf-split/"');
-    expect(page).toContain('property="og:title" content="PDF 나누기"');
+    expect(page).toContain('rel="canonical" href="https://han-ent.github.io/pdf-tools/"');
+    expect(page).toContain('property="og:url" content="https://han-ent.github.io/pdf-tools/"');
+    expect(page).toContain(`property="og:title" content="${ko.appTitle}"`);
     expect(page).toContain('name="twitter:card" content="summary"');
-    expect(page).toContain('name="twitter:title" content="PDF 나누기"');
+    expect(page).toContain(`name="twitter:title" content="${ko.appTitle}"`);
   });
 
   it('keeps the retired upstream handle out of tracked text files', () => {
