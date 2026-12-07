@@ -2,7 +2,7 @@
 export const AUTHOR = 'han-ent';
 
 /** Public source repository. The footer always links here. */
-export const REPO_URL = 'https://github.com/han-ent/pdf-split';
+export const REPO_URL = 'https://github.com/han-ent/pdf-tools';
 
 /**
  * Official blog URL (Naver Blog).

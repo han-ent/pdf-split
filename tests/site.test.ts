@@ -24,7 +24,7 @@ describe('site attribution', () => {
   });
 
   it('points the footer repository link at this project', () => {
-    expect(REPO_URL).toBe('https://github.com/han-ent/pdf-split');
+    expect(REPO_URL).toBe('https://github.com/han-ent/pdf-tools');
   });
 
   it('credits the footer as 원작 han-ent', () => {
