@@ -56,7 +56,7 @@
 
 ## 의견과 기여
 
-버그와 기능 제안은 [GitHub Issues](https://github.com/han-ent/pdf-split/issues)에 남겨 주세요. 버그는 재현 방법, 기대한 결과, 사용한 브라우저를 함께 적어 주시면 확인이 빨라집니다.
+버그와 기능 제안은 [GitHub Issues](https://github.com/han-ent/pdf-tools/issues)에 남겨 주세요. 버그는 재현 방법, 기대한 결과, 사용한 브라우저를 함께 적어 주시면 확인이 빨라집니다.
 
 코드 수정은 Pull Request로 받습니다. 오타 수정부터 기능 추가까지 환영합니다. 작업 방향을 먼저 맞추고 싶으면 이슈를 연 다음 PR을 올려 주세요.
 

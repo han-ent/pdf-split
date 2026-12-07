@@ -29,7 +29,7 @@ describe('bookmark tab', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.lang = 'ko';
-    window.history.replaceState(null, '', '/pdf-split/');
+    window.history.replaceState(null, '', '/pdf-tools/');
   });
 
   it('keeps split as the default and translates the bookmark tab', async () => {

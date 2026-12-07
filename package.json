@@ -13,7 +13,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/han-ent/pdf-split.git"
+    "url": "git+https://github.com/han-ent/pdf-tools.git"
   },
   "license": "MIT",
   "dependencies": {
