@@ -219,6 +219,7 @@ export const ko = {
   redactBox: (index: number) => `영역 ${index}`,
   redactKorean: '한글은 이 기능을 쓸 때만 나눔고딕을 불러옵니다.',
   redactMixed: '같은 쪽에 완전 가리기가 있으면 그 쪽 전체가 그림이 되어, 올린 글도 선택할 수 없습니다.',
+  redactTruncated: '상자가 작아서 들어가지 않은 글이 있습니다. 상자를 키우거나 글자 크기를 줄이세요.',
   redactSuffix: '_수정.pdf',
   errFont: '한글 글꼴을 불러오지 못했습니다.',
 } as const;

@@ -265,8 +265,10 @@ function observe(host: HTMLElement, gen: number): void {
 }
 
 function clearThumb(card: HTMLElement): void {
-  const thumb = card.querySelector('.page-thumb');
-  const canvas = thumb?.querySelector('canvas');
+  const thumb = card.querySelector<HTMLElement>('.page-thumb');
+  if (!thumb) return;
+  thumb.dataset.paint = String(Number(thumb.dataset.paint ?? '0') + 1);
+  const canvas = thumb.querySelector('canvas');
   if (canvas) {
     canvas.width = 0;
     canvas.height = 0;
@@ -277,14 +279,17 @@ function clearThumb(card: HTMLElement): void {
 async function paintThumb(card: HTMLElement, gen: number): Promise<void> {
   const thumb = card.querySelector<HTMLElement>('.page-thumb');
   if (!thumb || thumb.querySelector('canvas') || gen !== generation) return;
+  const paint = String(Number(thumb.dataset.paint ?? '0') + 1);
+  thumb.dataset.paint = paint;
+  const stale = () => gen !== generation || !thumb.isConnected || thumb.dataset.paint !== paint;
   const sourceId = card.dataset.source ?? '';
   const pageIndex = Number(card.dataset.page ?? '0');
   const turns = Number(card.dataset.turns ?? '0');
   try {
     const doc = await openDoc(sourceId);
-    if (gen !== generation || !thumb.isConnected) return;
+    if (stale()) return;
     const page = await doc.getPage(pageIndex + 1);
-    if (gen !== generation || !thumb.isConnected) return;
+    if (stale()) return;
     const rotation = (((page.rotate || 0) + turns * 90) % 360 + 360) % 360;
     const base = page.getViewport({ scale: 1, rotation });
     const cssWidth = Math.max(1, thumb.clientWidth || 120);
@@ -296,10 +301,15 @@ async function paintThumb(card: HTMLElement, gen: number): Promise<void> {
     canvas.height = bitmap.height;
     canvas.setAttribute('aria-label', text().organizeThumb(Number(card.dataset.index ?? '0') + 1));
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx || stale()) return;
     thumb.replaceChildren(canvas);
     await page.render({ canvasContext: ctx, viewport }).promise;
     page.cleanup();
+    if (stale()) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas.remove();
+    }
   } catch (err) {
     console.error(err);
   }

@@ -47,6 +47,7 @@ let color = '#241c16';
 let fill = true;
 let busy = false;
 let error = '';
+let warning = '';
 let api: ToolApi | null = null;
 let fontBytes: Uint8Array | null = null;
 let renderToken = 0;
@@ -131,6 +132,7 @@ async function draw(host: HTMLElement): Promise<void> {
   );
   card.append(nav, markList(host));
   host.append(card);
+  if (warning) host.append(banner(warning, 'notice'));
   if (error) host.append(banner(error, 'error'));
   const status = el('p', 'status', busy ? copy.redactWorking : '');
   host.append(status);
@@ -396,19 +398,21 @@ async function apply(host: HTMLElement): Promise<void> {
   }
   busy = true;
   error = '';
+  warning = '';
   api?.setBusy(true);
   void draw(host);
   try {
     const font = needsFont(marks) ? await koreanFont() : null;
     const edited = await editPdf(bytes, marks, rasterizePage, font);
+    warning = edited.textTruncated ? text().redactTruncated : '';
     downloadBlob(
-      new Blob([Uint8Array.from(edited)], { type: 'application/pdf' }),
+      new Blob([Uint8Array.from(edited.bytes)], { type: 'application/pdf' }),
       `${sanitizeFilename(fileStem(file?.name ?? 'pdf'), 'pdf')}${ko.redactSuffix}`,
     );
-    bytes = edited;
+    bytes = edited.bytes;
     marks = [];
     await doc?.destroy().catch(() => undefined);
-    doc = (await (await loadPdfjs()).getDocument(pdfjsReadOptions(edited)).promise) as unknown as ViewDoc;
+    doc = (await (await loadPdfjs()).getDocument(pdfjsReadOptions(edited.bytes)).promise) as unknown as ViewDoc;
     pageIndex = 0;
   } catch (err) {
     console.error(err);

@@ -235,6 +235,7 @@ export const en = {
   redactKorean: 'Hangul loads Nanum Gothic only when you add text.',
   redactMixed:
     'If this page is also removed for good, the whole page becomes a picture and the text you added cannot be selected.',
+  redactTruncated: 'Some text did not fit in the box. Make the box larger or the type smaller.',
   redactSuffix: '_수정.pdf',
   errFont: 'The Korean font could not be loaded.',
 } satisfies Catalog;

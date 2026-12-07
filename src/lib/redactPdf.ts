@@ -65,8 +65,14 @@ export interface NoteLine {
   y: number;
 }
 
+export interface NoteLayout {
+  lines: NoteLine[];
+  /** True when the box was too short for every line. */
+  truncated: boolean;
+}
+
 /** Break text so each line stays inside the box, and stop at the bottom edge. */
-export function layoutNoteLines(rect: PdfRect, text: string, font: PDFFont, fontSize: number): NoteLine[] {
+export function layoutNoteLines(rect: PdfRect, text: string, font: PDFFont, fontSize: number): NoteLayout {
   const size = Math.max(6, Math.min(96, fontSize));
   const maxWidth = Math.max(4, rect.width - 6);
   const lines: string[] = [];
@@ -84,12 +90,21 @@ export function layoutNoteLines(rect: PdfRect, text: string, font: PDFFont, font
   const leading = size * 1.2;
   let baseline = rect.y + rect.height - size - 2;
   const placed: NoteLine[] = [];
+  let truncated = false;
   for (const line of lines) {
-    if (baseline < rect.y + 1) break;
+    if (baseline < rect.y + 1) {
+      if (line.trim()) truncated = true;
+      continue;
+    }
     if (line) placed.push({ text: line, x: rect.x + 3, y: baseline });
     baseline -= leading;
   }
-  return placed;
+  return { lines: placed, truncated };
+}
+
+export interface EditResult {
+  bytes: Uint8Array;
+  textTruncated: boolean;
 }
 
 /**
@@ -102,13 +117,14 @@ export async function editPdf(
   marks: readonly PageMark[],
   rasterize: (request: RasterRequest) => Promise<RasterResult>,
   fontBytes: Uint8Array | null,
-): Promise<Uint8Array> {
-  if (marks.length === 0) return Uint8Array.from(bytes);
+): Promise<EditResult> {
+  if (marks.length === 0) return { bytes: Uint8Array.from(bytes), textTruncated: false };
   const src = await PDFDocument.load(Uint8Array.from(bytes), { updateMetadata: false });
   const pageCount = src.getPageCount();
   if (pageCount < 1) throw new PdfToolError('empty');
 
   const notes = marks.filter((mark) => mark.kind === 'note');
+  let textTruncated = false;
   let latin: PDFFont | null = null;
   let unicode: PDFFont | null = null;
   if (notes.some((mark) => mark.text && !needsUnicode(mark.text))) latin = await src.embedFont(StandardFonts.Helvetica);
@@ -138,8 +154,9 @@ export async function editPdf(
     if (!font) throw new PdfToolError('font');
     const color = parseHexColor(mark.color) ?? { r: 0, g: 0, b: 0 };
     const size = Math.max(6, Math.min(96, mark.fontSize));
-    const lines = layoutNoteLines(rect, text, font, size);
-    for (const line of lines) {
+    const layout = layoutNoteLines(rect, text, font, size);
+    if (layout.truncated) textTruncated = true;
+    for (const line of layout.lines) {
       page.drawText(line.text, {
         x: line.x,
         y: line.y,
@@ -152,14 +169,20 @@ export async function editPdf(
 
   const redacted = new Set(marks.filter((mark) => mark.kind === 'redact').map((mark) => mark.pageIndex));
   const working = await src.save({ useObjectStreams: true });
-  if (redacted.size === 0) return working;
+  if (redacted.size === 0) return { bytes: working, textTruncated };
 
   const base = await PDFDocument.load(working);
   const out = await PDFDocument.create();
+  const kept: number[] = [];
+  for (let index = 0; index < pageCount; index += 1) {
+    if (!redacted.has(index)) kept.push(index);
+  }
+  const copied = kept.length > 0 ? await out.copyPages(base, kept) : [];
+  let copiedAt = 0;
   for (let index = 0; index < pageCount; index += 1) {
     if (!redacted.has(index)) {
-      const [page] = await out.copyPages(base, [index]);
-      out.addPage(page);
+      out.addPage(copied[copiedAt]);
+      copiedAt += 1;
       continue;
     }
     const rects = marks
@@ -172,5 +195,5 @@ export async function editPdf(
     const page = out.addPage([raster.widthPt, raster.heightPt]);
     page.drawImage(image, { x: 0, y: 0, width: raster.widthPt, height: raster.heightPt });
   }
-  return out.save({ useObjectStreams: true });
+  return { bytes: await out.save({ useObjectStreams: true }), textTruncated };
 }

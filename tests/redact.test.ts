@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PDFDocument, type PDFFont } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, type PDFFont } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { editPdf, layoutNoteLines, parseHexColor, REDACT_DPI, type PdfRect } from '../src/lib/redactPdf';
 import { pdfjsReadOptions } from '../src/lib/pdfjsEnv';
@@ -32,12 +32,12 @@ describe('editPdf', () => {
 
   it('removes text under a redaction box and keeps the other page', async () => {
     const bytes = await sample();
-    const out = await editPdf(
+    const out = (await editPdf(
       bytes,
       [{ kind: 'redact', pageIndex: 0, rect: { x: 40, y: 290, width: 140, height: 40 } }],
       rasterizePage,
       null,
-    );
+    )).bytes;
     const doc = await PDFDocument.load(out);
     expect(doc.getPageCount()).toBe(2);
     const text = await pageTexts(out);
@@ -48,7 +48,7 @@ describe('editPdf', () => {
 
   it('covers a region with white and adds Korean text without removing other pages', async () => {
     const bytes = await sample();
-    const out = await editPdf(
+    const out = (await editPdf(
       bytes,
       [
         {
@@ -63,7 +63,7 @@ describe('editPdf', () => {
       ],
       rasterizePage,
       fontBytes,
-    );
+    )).bytes;
     const doc = await PDFDocument.load(out);
     expect(doc.getPageCount()).toBe(2);
     const text = await pageTexts(out);
@@ -78,7 +78,7 @@ describe('editPdf', () => {
     measure.registerFontkit(fontkit);
     const font = await measure.embedFont(fontBytes, { subset: false });
     const rect = { x: 10, y: 40, width: 72, height: 140 };
-    const lines = layoutNoteLines(rect, '수정된 문장 Fixed ABC', font, 16);
+    const lines = layoutNoteLines(rect, '수정된 문장 Fixed ABC', font, 16).lines;
     expect(lines.length).toBeGreaterThan(1);
     for (const line of lines) {
       expect(font.widthOfTextAtSize(line.text, 16)).toBeLessThanOrEqual(rect.width - 6);
@@ -94,24 +94,81 @@ describe('editPdf', () => {
     const doc = await PDFDocument.create();
     doc.addPage([540, 260]);
     const bytes = await doc.save();
-    const out = await editPdf(
+    const out = (await editPdf(
       bytes,
       [{ kind: 'note', pageIndex: 0, rect, text: phrase, fontSize: size, color: '#111111', fill: false }],
       rasterizePage,
       fontBytes,
-    );
+    )).bytes;
     const text = (await pageTexts(out)).join('');
     for (const char of phrase.replaceAll(' ', '')) expect(text).toContain(char);
 
     const measure = await PDFDocument.create();
     measure.registerFontkit(fontkit);
     const font = await measure.embedFont(fontBytes, { subset: false });
-    const lines = layoutNoteLines(rect, phrase, font, size);
+    const lines = layoutNoteLines(rect, phrase, font, size).lines;
     const scale = 144 / 72;
     const pdfJs = await renderWithPdfJs(out, scale);
     expectGlyphs(pdfJs.rgba, pdfJs.width, 260, scale, font, size, lines);
     const popped = await renderWithPoppler(out, 144);
     expectGlyphs(popped.rgba, popped.width, 260, scale, font, size, lines);
+  });
+
+  it('warns when note text does not fit in the box', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 200]);
+    const bytes = await doc.save();
+    const edited = await editPdf(
+      bytes,
+      [
+        {
+          kind: 'note',
+          pageIndex: 0,
+          rect: { x: 20, y: 80, width: 40, height: 18 },
+          text: '수정된 문장 Fixed ABC',
+          fontSize: 16,
+          color: '#111111',
+          fill: false,
+        },
+      ],
+      rasterizePage,
+      fontBytes,
+    );
+    expect(edited.textTruncated).toBe(true);
+    expect((await pageTexts(edited.bytes)).join('')).not.toContain('ABC');
+  });
+
+  it('embeds the Korean font once when several noted pages are copied together', async () => {
+    const canvas = createCanvas(8, 8);
+    canvas.getContext('2d').fillRect(0, 0, 8, 8);
+    const jpeg = canvas.toBuffer('image/jpeg', 50);
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 300]);
+    doc.addPage([400, 300]);
+    doc.addPage([400, 300]);
+    const bytes = await doc.save();
+    const edited = await editPdf(
+      bytes,
+      [
+        { kind: 'note', pageIndex: 0, rect: { x: 20, y: 80, width: 300, height: 40 }, text: '한글', fontSize: 16, color: '#111111', fill: false },
+        { kind: 'note', pageIndex: 1, rect: { x: 20, y: 80, width: 300, height: 40 }, text: '둘', fontSize: 16, color: '#111111', fill: false },
+        { kind: 'redact', pageIndex: 2, rect: { x: 10, y: 10, width: 30, height: 30 } },
+      ],
+      async () => ({ jpeg, widthPt: 400, heightPt: 300 }),
+      fontBytes,
+    );
+    const loaded = await PDFDocument.load(edited.bytes);
+    let fontFiles = 0;
+    for (const [, obj] of loaded.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFDict)) continue;
+      const file = obj.get(PDFName.of('FontFile2'));
+      if (file instanceof PDFRef) {
+        fontFiles += 1;
+        const stream = loaded.context.lookup(file);
+        expect(stream instanceof PDFRawStream).toBe(true);
+      }
+    }
+    expect(fontFiles).toBe(1);
   });
 });
 
